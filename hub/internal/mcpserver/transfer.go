@@ -12,7 +12,7 @@ import (
 )
 
 type TargetFileInput struct {
-	TargetID string `json:"target_id" jsonschema:"Online target agent ID from list_targets"`
+	TargetID string `json:"target_id" jsonschema:"Target agent ID. Use list_targets if unknown"`
 	FileInput
 }
 
@@ -34,7 +34,7 @@ type UploadPayload struct {
 func (g *Gateway) registerTransferTools(srv *mcp.Server, targetID string) {
 	tool := &mcp.Tool{
 		Name:        "file",
-		Description: "Download or upload one regular file up to 10 MB. Download uses read; upload writes to a full Agent and requires exec:full or exec:session. Payloads use identity or gzip encoding.",
+		Description: "Download or upload one regular file up to 10 MB. Download uses read; upload writes to a full Agent and requires exec:full or exec:session. Use the revmcp-hub file CLI for large files to keep their contents out of the model context.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptrBool(true)},
 	}
 	if targetID != "" {

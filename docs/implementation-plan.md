@@ -29,7 +29,21 @@
 - `make build`、`make test`、`make vet`、`make lint`、`make verify-static`、`make test-e2e` 均通过。真实 Hub 与 Agent 的 CLI 验证覆盖 10 MB 可压缩文件和随机二进制，原始内容和摘要均一致，超限下载被拒。
 - 回归覆盖上传 Scope/Mode 矩阵、旧渠道重载及受限解压。未重跑 Docker 兼容性镜像。
 
-## 4. 构建与部署入口
+## 4. MCP 诊断回包优化
+
+- 交付 MCP 取证指令、`exec_command` 与 `grep_file` 输出预算、执行状态及截断后的取证提示。验收覆盖聚合与单目标端点的预算透传、缺省行为、命令超时及文件分块续读。操作说明见 [README](../README.md#控制诊断回包大小)。
+- `make test`、`make vet`、`make lint`、`make build`、`make verify-static` 和 `make test-e2e` 在本机通过。未重跑 Docker 兼容性镜像。
+- 本机以真实 Hub 和 Agent 回放两条合成诊断任务（Ingress 状态和 Runner 日志），固定 GPT-6 Luna、低推理档，每个任务和版本各运行一次。三种方案均覆盖问题要求的事实与因果判断。回包列统计模型可见 MCP 文本块的 UTF-8 字节数。
+
+| 方案 | MCP 调用 | 回包字节 | 累计输入 token | 未缓存输入 token | 输出 token |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 修改前 | 5 | 39,656 | 184,763 | 48,443 | 556 |
+| 仅改提示 | 6 | 19,459 | 227,622 | 21,030 | 878 |
+| 完整改动 | 4 | 22,364 | 161,472 | 39,360 | 605 |
+
+- 完整改动在 Ingress 样本降低累计输入，在 Runner 样本略增。仅改提示时，Ingress 分块读取增加了调用次数。保留 32 KiB 缺省值，以 4 KiB 作为常规诊断的提示值。各组缓存命中不同，这组数据用于比较查询行为和上下文体量。
+
+## 5. 构建与部署入口
 
 - [构建、验证与容器兼容性命令](../README.md#2-编译与验证)。
 - [GitHub Actions 发布与本地打包](../README.md#版本发布)。

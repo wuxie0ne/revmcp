@@ -145,6 +145,12 @@ export REVMCP_ENROLL_TOKEN='<channel-01 的 enrollment_token>'
 - `/mcp`：聚合端点，可调用 `list_targets` 并在多台授权目标机间切换联调。
 - `/mcp/{target_id}`：单机隔离端点，工具 Schema 自动隐藏 `target_id`，严格锁定单一目标机。
 
+#### 在 Codex CLI 中审核长命令
+
+如果 `exec_command` 的审批表单将 `command` 显示为带省略号的单行，在选择 `Allow` 前，用鼠标点击上方同一条 `Calling … exec_command` 下的 `+ Show details`。在对话区滚动查看展开的 JSON 参数，核对完整的 `command`、目标机和工作目录（如有）。单机端点的目标机由连接 URL 确定。
+
+Codex CLI 0.171.0 会将表单里的字符串参数压成单行并截短。展开调用详情可查看包含换行和引号转义的原始 JSON 参数。若当前终端无法展开详情，或仍看不到完整命令，选择 `Cancel`，让 Codex 改用专用诊断工具或将任务拆成能逐条审查的短命令。[Codex CLI 审批预览实现](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/tui/src/bottom_pane/mcp_server_elicitation.rs#L464-L502)
+
 ## 渠道凭证管理
 
 ```bash
@@ -214,6 +220,12 @@ Mode 决定 Agent 在目标机上允许执行的操作。`token issue --mode` �
 | `grep_file` | 流式正则检索文件（受匹配数与字节上限保护） | `read` | `readonly` |
 | `exec_command` | 无状态执行单条非交互命令（支持取消与进程组查杀） | `exec:restricted`（目标为 `full` 时需 `exec:full`） | `restricted` / `full` |
 | `shell_session` | 有状态持久化 Shell 会话（`open`/`run`/`close`） | `exec:session` | `full` |
+
+### 控制诊断回包大小
+
+已知目标 ID 时可直接调用对应工具。先在目标端按对象和时间窗筛选，只返回所需字段、计数或日志行。常规诊断可从 `max_bytes: 4096` 开始。聚合及单目标端点的 `exec_command`、`grep_file` 和 `read_file` 均支持此参数。省略时仍为 32 KiB，上限为 128 KiB。字节预算约束远程正文，MCP 包装、JSON 转义和截断提示另计。
+
+`exec_command` 回包包含退出码、耗时、是否超时及丢弃的字节数。命令或匹配结果截断时，优先缩小查询范围。使用 `read_file` 分块读取时，将返回的 `next_offset` 作为下次的 `offset`。下载完整文件可使用 [CLI](#单文件传输)。
 
 ## 单文件传输
 

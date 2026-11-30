@@ -199,6 +199,54 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 		checkFileTransfer(t, mcpTS.URL, credentials.Bearer, readOnly.Bearer, tmpDir, &auditBuf)
 	})
 
+	t.Run("DiagnosticOutputLimits", func(t *testing.T) {
+		const target = "e2e-node-01"
+		path := filepath.Join(tmpDir, "diagnostic.log")
+		if err := os.WriteFile(path, bytes.Repeat([]byte("match-example\n"), 50), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, endpoint := range []string{"/mcp", "/mcp/" + target} {
+			t.Run(endpoint, func(t *testing.T) {
+				call := func(name string, args map[string]any, want ...string) {
+					t.Helper()
+					if endpoint == "/mcp" {
+						args["target_id"] = target
+					}
+					status, body := mcpCall(t, ctx, mcpTS.URL+endpoint, credentials.Bearer, map[string]any{
+						"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+						"params": map[string]any{"name": name, "arguments": args},
+					})
+					if status != http.StatusOK || strings.Contains(body, `"isError":true`) {
+						t.Fatalf("%s failed: status=%d body=%.300s", name, status, body)
+					}
+					for _, text := range want {
+						if !strings.Contains(body, text) {
+							t.Errorf("%s missing %.80q: %.350s", name, text, body)
+						}
+					}
+				}
+				command := "s=x; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do s=$s$s; done; printf '%s' \"$s\""
+				call("exec_command", map[string]any{"command": command, "max_bytes": 4096},
+					`truncated=\"true\"`, "duration_ms=", "timed_out=false dropped_bytes=4096", "missing fields or time range")
+				call("exec_command", map[string]any{"command": command},
+					`truncated=\"false\"`, strings.Repeat("x", 8192), "timed_out=false dropped_bytes=0")
+				call("grep_file", map[string]any{"path": path, "pattern": "match-example", "max_bytes": 20},
+					`truncated=\"true\"`, "match-example", "narrow the pattern")
+				call("grep_file", map[string]any{"path": path, "pattern": "match-example"},
+					`truncated=\"false\"`)
+				call("read_file", map[string]any{"path": path, "offset": 0, "max_bytes": 16},
+					"next_offset=16", "set offset to the returned next_offset")
+				call("read_file", map[string]any{"path": path, "max_bytes": 16},
+					"This is the file tail", "Use an earlier offset")
+				if endpoint == "/mcp" {
+					call("exec_command", map[string]any{"command": "sleep 2", "timeout_sec": 1},
+						"timed_out=true")
+				}
+			})
+		}
+	})
+
 	// 2. Default deny policy blocks /etc/shadow over real RPC.
 	status, body = mcpCall(t, ctx, mcpTS.URL+"/mcp/e2e-node-01", credentials.Bearer, map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "tools/call",

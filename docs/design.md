@@ -98,6 +98,11 @@
   - `/mcp/{target_id}`：单机隔离端点，工具 Schema 隐藏 `target_id`，在路由层绑定目标并校验权限，防止跨机误操作。
 - 所有来自目标机的不可信文本输出必须包裹在 `<remote_output target="..." exit_code="..." truncated="...">...</remote_output>` 边界标签中（并对内嵌 `</remote_output>` 转义）。
 
+### 诊断输出预算
+
+- 聚合和单目标端点的 `exec_command`、`grep_file` 均接收可选的 `max_bytes`，Hub 将其透传到现有 RPC。与 `read_file` 一样，省略或传入非正数使用 32 KiB，上限 128 KiB。`exec_command` 捕获首尾输出，正数下限为 256 字节。`grep_file` 的预算按匹配行文本字节数计算，并同时受 `max_matches` 约束。截断标记与 MCP 序列化开销单独计算。
+- `exec_command` 的首个文本块保留现有 `remote_output` 和退出码，附加文本块提供 `duration_ms`、`timed_out`、`dropped_bytes` 以及适用的截断提示。`read_file` 截断时按分块或尾部模式提示继续读取的方法。
+
 ### 单文件传输
 
 - MCP 工具 `file` 以 `action=download|upload` 区分操作，JSON 用 Base64 表示编码后的文件字节。Hub 校验文件元数据与内容，保留 `remote_output` 边界，HTTP 请求体上限 14 MiB。`read_file` 保持原有有限文本读取路径。
