@@ -54,6 +54,7 @@ package() {
 
   install -D -m 0755 "$binary" "$package_dir/$(basename -- "$binary")"
   install -m 0644 LICENSE README.md "$package_dir/"
+  install -D -m 0644 -t "$package_dir/docs/assets" docs/assets/architecture{,-mobile}.svg
   if [[ $role == hub ]]; then
     install -D -m 0644 deploy/hub.channels.example.yaml "$package_dir/deploy/hub.channels.example.yaml"
     install -m 0644 deploy/nginx.example.conf "$package_dir/deploy/"

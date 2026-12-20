@@ -1,39 +1,28 @@
-# revmcp 系统与详细设计文档
+# revmcp 架构与协议
 
-## 1. 核心架构决策：轻 Agent（RPC）+ 重 Hub（MCP）
+[返回首页](../README.md) · [部署](operations.md) · [MCP 工具](tools.md)
 
-```text
-+--------------------+   HTTPS (MCP Streamable HTTP)   +----------------------------------------------+
-|  本地 AI 客户端    | <==============================> |                 Hub (Go 1.25+)               |
-|  Cursor / Claude   |   auth.RequireBearerToken       |  +----------------------------------------+  |
-+--------------------+                                 |  | MCP Layer (modelcontextprotocol/go-sdk)|  |
-                                                       |  |  - Stateless StreamableHTTPHandler     |  |
-                                                       |  |  - Tool Registry + Schema + Annotations|  |
-                                                       |  +-------------------+--------------------+  |
-                                                       |                      |                       |
-                                                       |  +-------------------v--------------------+  |
-                                                       |  | Core Engine                            |  |
-                                                       |  |  - Policy Guard (Scope / Target/Limits)|  |
-                                                       |  |  - Audit Logger (JSONL)                |  |
-                                                       |  |  - Agent Registry (target_id -> Conn)  |  |
-                                                       |  +-------------------+--------------------+  |
-                                                       |                      |                       |
-                                                       |  +-------------------v--------------------+  |
-                                                       |  | Tunnel Manager (WSS + hashicorp/yamux) |  |
-                                                       |  +-------------------+--------------------+  |
-                                                       +----------------------|-----------------------+
-                                                                              | 主动出站 WSS/WS (自定义端口)
-                                                                              | Yamux Multiplexing
-                                                       +----------------------v-----------------------+
-                                                       |            Agent (Static Binary)             |
-                                                       |  - Yamux Client (Open Register / Accept RPC) |
-                                                       |  - Local Guard (--mode readonly/restricted)  |
-                                                       |  - Native /proc Collector (No Shell Needed)  |
-                                                       |  - File Chunk/Grep Reader (Max 128KB)        |
-                                                       |  - Exec Engine (Setpgid + Stdin=nil + Cap)   |
-                                                       |  - Session Pool (Optional Stateful Shell)    |
-                                                       +----------------------------------------------+
+## 1. 连接方向与模块职责
+
+跨主机部署的端口与连接方向见[部署架构图](assets/architecture.svg)。下图省略 TLS 反向代理，展示 `fleet` 渠道中一次查询的消息顺序。Agent 主动建连后，Hub 通过同一条隧道向它发送 RPC。
+
+```mermaid
+sequenceDiagram
+    participant C as MCP 客户端
+    participant H as Hub
+    participant A as Agent open-1
+    A->>H: GET /agent/ws 携带 enrollment_token
+    H-->>A: 101 切换到 WebSocket
+    A->>H: 首条流发送 agent.register
+    H-->>A: 确认注册
+    C->>H: POST /mcp 调用 get_system_info，目标 open-1
+    H->>H: 校验 mcp_bearer、read 权限和目标规则
+    H->>A: 复用隧道，在新流上发送 sys.info
+    A-->>H: 返回系统信息
+    H-->>C: 返回 MCP 工具结果
 ```
+
+Hub 按 `(channel_id, target_id)` 查找在线连接。同一渠道中，`/mcp` 从工具参数读取目标名，`/mcp/{target_id}` 从 URL 绑定目标名。管理员通过独立的 [Admin HTTP API](#admin-http-api) 签发和轮换凭证，示例反代不对外暴露该接口。
 
 ### 多模块解耦
 - `proto/`（Go 1.23+，零外部依赖）：定义南向长度前缀帧协议与所有 RPC DTO。
@@ -47,7 +36,7 @@
 - Yamux 层约定：**Agent = `yamux.Client`**（建连后主动打开首条流发送 `agent.register` 握手），**Hub = `yamux.Server`**（接收首条注册流并在工具调用时主动 `OpenStream()` 下发 RPC）。
 - 双方均可 `OpenStream()`，固定一端 Client 一端 Server 避免 Stream ID 奇偶冲突。
 
-### `coder/websocket` + `yamux` 关键铁律
+### `coder/websocket` + `yamux` 连接配置
 1. **独立生命周期 Context**：使用 `context.WithCancel(context.Background())` 传入 `websocket.NetConn`，绝不使用 `http.Request.Context()`。
 2. **显式调大 ReadLimit**：包装前调用 `wsConn.SetReadLimit(4 * 1024 * 1024)`，避免默认 32KB 截断导致连接断开。
 3. **保活配置**：`yamux.Config` 开启 `EnableKeepAlive: true`、`KeepAliveInterval: 10 * time.Second`、`ConnectionWriteTimeout: 15 * time.Second`，并将 `LogOutput` 重定向至 `io.Discard`（避免正常关闭刷屏）。
@@ -77,7 +66,7 @@
 | :--- | :--- | :--- | :--- |
 | `agent.register` | Agent -> Hub | 建连后首条流发送协议版本、`--target-id` 指定的目标名和主机元数据 | 全部 |
 | `agent.ping` | Hub -> Agent | 应用层健康探测 | 全部 |
-| `sys.info` | Hub -> Agent | 纯 Go 读 `/proc` 返回 CPU/Mem/Load/Disk/Uptime | `readonly` |
+| `sys.info` | Hub -> Agent | 纯 Go 读 `/proc` 返回 CPU 核数、内存、负载、挂载点和运行时间 | `readonly` |
 | `proc.list` | Hub -> Agent | 纯 Go 读 `/proc/[pid]` 返回进程列表 | `readonly` |
 | `net.sockets` | Hub -> Agent | 纯 Go 读 `/proc/net/tcp{,6},udp{,6}` 返回监听端口与连接统计 | `readonly` |
 | `fs.read` | Hub -> Agent | 分块或尾部读取常规/伪文件（拒绝阻塞设备与 FIFO） | `readonly` |
@@ -128,10 +117,10 @@
 
 `kind` 取 `agent` 或 `mcp`。渠道管理响应带 `Cache-Control: no-store`。目标下线请求可指定 `reason` 和 `self_destruct`。
 
-## 5. Agent 命令执行、会话池与安全防爆
+## 5. Agent 命令执行、会话与输出限制
 
 1. **进程组隔离与查杀**：`cmd.Stdin = nil` + `SysProcAttr{Setpgid: true}` + 取消/超时后 `syscall.Kill(-pid, syscall.SIGKILL)`。
-2. **首尾保留截断缓冲区（`HeadTailBuffer`）**：默认上限 `32KB`（最大 `128KB`），保留头部 `25%` + 环形尾部 `75%`，避免内存膨胀。
+2. **首尾保留截断缓冲区（`HeadTailBuffer`）**：默认上限 `32 KiB`（最大 `128 KiB`），保留头部 `25%` + 环形尾部 `75%`，避免内存膨胀。
 3. **AST 受限命令校验（`--mode restricted`）**：使用 `mvdan.cc/sh/v3/syntax` 解析完整 AST，禁止命令替换、进程替换、重定向写盘、非白名单命令、子命令危险参数（如 `find -exec`、`dmesg -C`、危险 `docker`/`kubectl` 子命令），解析失败一律 Fail-Closed。
 4. **有状态会话池（`--mode full`）**：每次命令使用唯一随机 Sentinel 边界标记解析退出码，保留 `cd` 与环境变量，受最大并发会话数与空闲超时自动回收约束，退出或超时查杀整个进程组并 `Wait()` 回收确保零僵尸进程。
 

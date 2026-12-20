@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="398" viewBox="0 0 400 398"
+     role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">revmcp 跨主机部署示例</title>
+  <desc id="desc">MCP 客户端和内网 Linux Agent 分别通过 HTTPS 和 WSS 连接 Nginx 的 443 端口。Nginx 将请求转发到本机 127.0.0.1:8443 上的 Hub。</desc>
+  <style>
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      font-size: 18px;
+      font-weight: 700;
+      fill: #f1f6ff;
+      text-anchor: middle;
+    }
+    .code { font: 16px ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace }
+    .note { font-size: 16px; font-weight: 400; fill: #c5d2e5 }
+    .blue { fill: #89c5ff }
+    .teal { fill: #65e6cf }
+    .icon { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+  <rect width="400" height="398" rx="16" fill="#0d1829"/>
+  <g>
+    <rect x="16" y="16" width="176" height="152" rx="12" fill="#112b46" stroke="#3977ac"/>
+    <g class="icon" stroke="#89c5ff" transform="translate(85 33)">
+      <rect width="38" height="25" rx="4"/>
+      <path d="m8 8 5 5-5 5m11 0h8M19 25v6m-9 0h18"/>
+    </g>
+    <text x="104" y="91">MCP 客户端</text>
+    <text class="note" x="104" y="115">运维终端</text>
+    <path d="M30 128h148" stroke="#345374"/>
+    <text class="code blue" x="104" y="153">mcp_bearer</text>
+    <path d="M56 168v76" stroke="#70baff" stroke-width="2.5"/>
+    <circle cx="56" cy="168" r="4" fill="#70baff"/>
+    <path d="m49 240 7 13 7-13Z" fill="#70baff"/>
+    <text class="blue" x="123" y="205">HTTPS</text>
+    <text class="code blue" x="123" y="228">/mcp</text>
+  </g>
+  <g>
+    <rect x="208" y="16" width="176" height="152" rx="12" fill="#0d3239" stroke="#288b83"/>
+    <g class="icon" stroke="#65e6cf" transform="translate(277 33)">
+      <rect width="38" height="30" rx="4"/>
+      <path d="M1 15h36M8 8h3M8 22h3"/>
+    </g>
+    <text x="296" y="91">Linux Agent</text>
+    <text class="note" x="296" y="115">内网主机主动出站</text>
+    <path d="M222 128h148" stroke="#28605e"/>
+    <text class="code teal" x="296" y="153">enrollment_token</text>
+    <path d="M248 168v76" stroke="#51d9bf" stroke-width="2.5"/>
+    <circle cx="248" cy="168" r="4" fill="#51d9bf"/>
+    <path d="m241 240 7 13 7-13Z" fill="#51d9bf"/>
+    <text class="teal" x="315" y="205">WSS</text>
+    <text class="code teal" x="315" y="228">/agent/ws</text>
+  </g>
+  <g>
+    <rect x="16" y="256" width="368" height="49" rx="11" fill="#1b2b42" stroke="#607897"/>
+    <text x="104" y="287">Nginx</text>
+    <text class="note" x="296" y="287">TLS 终止 · TCP 443</text>
+    <path d="M200 305v17" stroke="#bfcee0" stroke-width="2.5"/>
+    <path d="m193 318 7 12 7-12Z" fill="#bfcee0"/>
+    <rect x="16" y="333" width="368" height="49" rx="11" fill="#213657" stroke="#819fc9"/>
+    <text x="104" y="364">revmcp-hub</text>
+    <text class="code" x="296" y="364">127.0.0.1:8443</text>
+  </g>
+</svg>

@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1100" height="320" viewBox="0 0 1100 320" role="img"
+     aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">revmcp 跨主机部署示例</title>
+  <desc id="desc">运维端用 MCP Bearer 通过 HTTPS 访问 /mcp。两台内网 Linux 主机上的 Agent 用注册凭证主动通过 WSS 连接 /agent/ws。Nginx 在 443 端口终止 TLS，将请求转发到本机 127.0.0.1:8443 上的 Hub。</desc>
+  <style>
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      font-size: 21px;
+      fill: #f1f6ff;
+      text-anchor: middle;
+    }
+    .zone { font-size: 21px; font-weight: 600; fill: #c5d2e5 }
+    .title { font-size: 25px; font-weight: 700 }
+    .code { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 19px }
+    .note { font-size: 19px; fill: #c5d2e5 }
+    .protocol { font-size: 21px; font-weight: 700 }
+    .blue { fill: #89c5ff }
+    .teal { fill: #65e6cf }
+    .icon { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+  <defs>
+    <g id="key" class="icon">
+      <circle cx="6" cy="8" r="5.5"/>
+      <path d="M12 8h13m-2 0v5m-6-5v3"/>
+    </g>
+    <g id="server" class="icon" stroke="#65e6cf">
+      <rect x="0" y="0" width="32" height="23" rx="4"/>
+      <path d="M1 11.5h30M7 6h2M7 17h2"/>
+    </g>
+  </defs>
+  <rect width="1100" height="320" rx="18" fill="#0d1829"/>
+
+  <g>
+    <text class="zone" x="154" y="43">运维终端</text>
+    <rect x="30" y="66" width="248" height="224" rx="14" fill="#112b46" stroke="#3977ac" stroke-width="1.5"/>
+    <g class="icon" stroke="#89c5ff" transform="translate(124 90)">
+      <rect width="60" height="41" rx="6"/>
+      <path d="m14 13 8 7-8 7m15 0h12M30 41v9m-14 0h28"/>
+    </g>
+    <text class="title" x="154" y="178">MCP 客户端</text>
+    <text class="note" x="154" y="208">Streamable HTTP</text>
+    <path d="M50 230h208" stroke="#345374"/>
+    <use xlink:href="#key" x="78" y="252" stroke="#89c5ff"/>
+    <text class="code blue" x="172" y="267">mcp_bearer</text>
+  </g>
+
+  <g>
+    <text class="zone" x="550" y="43">网关主机</text>
+    <rect x="422" y="66" width="256" height="92" rx="14" fill="#1b2b42" stroke="#607897" stroke-width="1.5"/>
+    <g class="icon" stroke="#dbe6f6" transform="translate(489 87)">
+      <rect x="0" y="9" width="20" height="16" rx="3"/>
+      <path d="M4 9V5a6 6 0 0 1 12 0v4M10 16v3"/>
+    </g>
+    <text class="title" x="566" y="107">Nginx</text>
+    <text class="note" x="550" y="137">TLS 终止 · TCP 443</text>
+    <path d="M550 158v27" fill="none" stroke="#bfcee0" stroke-width="3"/>
+    <path d="m542 181 8 14 8-14Z" fill="#bfcee0"/>
+    <rect x="422" y="200" width="256" height="90" rx="14" fill="#213657" stroke="#819fc9" stroke-width="1.5"/>
+    <text class="title" x="550" y="238">revmcp-hub</text>
+    <text class="code" x="550" y="268">127.0.0.1:8443</text>
+  </g>
+
+  <g>
+    <text class="zone" x="946" y="43">内网 Linux 主机</text>
+    <rect x="822" y="66" width="248" height="224" rx="14" fill="#0d3239" stroke="#288b83" stroke-width="1.5"/>
+    <use xlink:href="#server" x="847" y="86"/>
+    <use xlink:href="#server" x="847" y="139"/>
+    <text x="972" y="105" font-weight="600">Agent open-1</text>
+    <text x="972" y="158" font-weight="600">Agent open-2</text>
+    <text class="note" x="946" y="208">无需开放入站端口</text>
+    <path d="M842 230h208" stroke="#28605e"/>
+    <use xlink:href="#key" x="837" y="252" stroke="#65e6cf"/>
+    <text class="code teal" x="967" y="267">enrollment_token</text>
+  </g>
+
+  <!-- Arrows show who initiates the connection. -->
+  <g>
+    <text class="protocol blue" x="350" y="97">HTTPS</text>
+    <path d="M278 116h124" fill="none" stroke="#70baff" stroke-width="3"/>
+    <circle cx="278" cy="116" r="5" fill="#70baff"/>
+    <path d="m399 107 16 9-16 9Z" fill="#70baff"/>
+    <text class="code blue" x="350" y="149">/mcp</text>
+  </g>
+  <g>
+    <text class="protocol teal" x="742" y="97">WSS</text>
+    <path d="M822 97h-9q-10 0-10 10v33q0 10 10 10h9M803 116H697" fill="none" stroke="#51d9bf" stroke-width="3"/>
+    <circle cx="822" cy="97" r="5" fill="#51d9bf"/>
+    <circle cx="822" cy="150" r="5" fill="#51d9bf"/>
+    <path d="m701 107-16 9 16 9Z" fill="#51d9bf"/>
+    <text class="code teal" x="742" y="149">/agent/ws</text>
+  </g>
+</svg>

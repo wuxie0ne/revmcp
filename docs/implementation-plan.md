@@ -19,7 +19,7 @@
 
 ## 3. Phase 5 验收记录
 
-- [使用命令](../README.md#单文件传输)和[协议](design.md#单文件传输)覆盖聚合及单机隔离端点。
+- [使用命令](tools.md#单文件传输)和[协议](design.md#单文件传输)覆盖聚合及单机隔离端点。
 - `make test`、`make test-e2e`、`make vet`、`make lint`、`make build` 和 `make verify-static` 通过。CLI 使用真实 Hub 与 Agent 往返传输 10 MB 二进制文件并核对 SHA-256。10,000,001 字节下载被拒绝，未创建本地文件。
 - 本阶段未运行 Docker 兼容性镜像。
 
@@ -31,7 +31,7 @@
 
 ## 4. MCP 诊断回包优化
 
-- 交付 MCP 取证指令、`exec_command` 与 `grep_file` 输出预算、执行状态及截断后的取证提示。验收覆盖聚合与单目标端点的预算透传、缺省行为、命令超时及文件分块续读。操作说明见 [README](../README.md#控制诊断回包大小)。
+- 交付 MCP 取证指令、`exec_command` 与 `grep_file` 输出预算、执行状态及截断后的取证提示。验收覆盖聚合与单目标端点的预算透传、缺省行为、命令超时及文件分块续读。操作说明见 [诊断输出说明](tools.md#控制诊断回包大小)。
 - `make test`、`make vet`、`make lint`、`make build`、`make verify-static` 和 `make test-e2e` 在本机通过。未重跑 Docker 兼容性镜像。
 - 本机以真实 Hub 和 Agent 回放两条合成诊断任务（Ingress 状态和 Runner 日志），固定 GPT-6 Luna、低推理档，每个任务和版本各运行一次。三种方案均覆盖问题要求的事实与因果判断。回包列统计模型可见 MCP 文本块的 UTF-8 字节数。
 
@@ -45,7 +45,12 @@
 
 ## 5. 构建与部署入口
 
-- [构建、验证与容器兼容性命令](../README.md#2-编译与验证)。
-- [GitHub Actions 发布与本地打包](../README.md#版本发布)。
+- [构建、验证与容器兼容性命令](development.md#构建与验证)。
+- [GitHub Actions 发布与本地打包](development.md#版本发布)。
 - [渠道部署模板](../deploy/hub.channels.example.yaml)。
 - [Nginx 反代模板](../deploy/nginx.example.conf)。
+
+### 部署图验证
+
+- 按 [README](../README.md) 的跨主机示例在同一台 Linux arm64 主机上启动 Hub、Nginx 和两个 Agent 进程。Nginx 使用临时证书，测试监听 `127.0.0.1:18443`，模板对外端口为 443。两个 Agent 经 WSS 注册为 `open-1` 和 `open-2`。HTTPS 聚合端点列出两个目标，聚合和单机端点均能查询对应主机的系统信息，代理未转发管理接口。
+- 在浏览器中检查桌面与窄屏布局。三个本地发行归档均通过 SHA-256 校验，并包含 README 引用的两份 SVG。指定 arm64 Agent 后，全量测试和独立端到端测试通过，`make vet`、`make lint`、`make build` 和 `make verify-static` 通过。未运行 Docker 兼容性测试。
