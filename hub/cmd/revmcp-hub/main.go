@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -73,7 +74,7 @@ func main() {
 
 func printUsage() {
 	_, _ = fmt.Fprintln(os.Stderr, "Usage:")
-	_, _ = fmt.Fprintln(os.Stderr, "  revmcp-hub serve --config <path> [--listen <addr>] [--tunnel-listen <addr>] [--accept-signing-key-change]")
+	_, _ = fmt.Fprintln(os.Stderr, "  revmcp-hub serve --config <path> [--listen <addr>] [--tunnel-listen <addr>] [--check-config | --accept-signing-key-change]")
 	_, _ = fmt.Fprintln(os.Stderr, "  revmcp-hub token issue --config <path> --name <channel> [--profile <profile> | --allowed-target <rule>] [--scope <scope>] [--mode <mode>] [--agent-ttl <duration>] [--ttl <duration>]")
 	_, _ = fmt.Fprintln(os.Stderr, "  revmcp-hub token list --config <path> [--channel <name> [--details | --show-secrets]]")
 	_, _ = fmt.Fprintln(os.Stderr, "  revmcp-hub token rotate | revoke --config <path> --channel <name> --kind agent|mcp")
@@ -84,6 +85,18 @@ func printUsage() {
 	_, _ = fmt.Fprintln(os.Stderr, "  revmcp-hub version")
 }
 
+// Validate address syntax without binding sockets or resolving host names.
+func validateListen(addr string) error {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return errors.New("expected host:port")
+	}
+	if _, err := net.LookupPort("tcp", port); err != nil {
+		return errors.New("invalid TCP port")
+	}
+	return nil
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	var (
@@ -91,13 +104,21 @@ func runServe(args []string) error {
 		listenFlag       string
 		tunnelListenFlag string
 		acceptKeyChange  bool
+		checkConfig      bool
 	)
 	fs.StringVar(&configPath, "config", "", "Path to hub YAML configuration file")
 	fs.StringVar(&listenFlag, "listen", "", "Optional northbound/default listen address override (e.g. 127.0.0.1:8443)")
 	fs.StringVar(&tunnelListenFlag, "tunnel-listen", "", "Optional dedicated southbound tunnel listen address (e.g. 0.0.0.0:9443)")
+	fs.BoolVar(&checkConfig, "check-config", false, "Validate configuration without opening state, audit logs or listeners")
 	fs.BoolVar(&acceptKeyChange, "accept-signing-key-change", false, "Accept changed channel signing keys and permanently revoke affected credentials")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("serve does not accept positional arguments")
+	}
+	if checkConfig && acceptKeyChange {
+		return errors.New("--check-config cannot be combined with --accept-signing-key-change")
 	}
 	if configPath == "" {
 		return errors.New("--config is required")
@@ -113,7 +134,28 @@ func runServe(args []string) error {
 	if tunnelListenFlag != "" {
 		cfg.TunnelListen = tunnelListenFlag
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := validateListen(cfg.Listen); err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if cfg.TunnelListen == "" {
+		cfg.TunnelListen = cfg.Listen
+	} else if err := validateListen(cfg.TunnelListen); err != nil {
+		return fmt.Errorf("tunnel_listen: %w", err)
+	}
+	splitTunnel := cfg.TunnelListen != cfg.Listen
+	listenKey := "listen"
+	if splitTunnel {
+		listenKey = "mcp_listen"
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	startup := logger.With("version", version, listenKey, cfg.Listen, "tunnel_listen", cfg.TunnelListen, "console", cfg.Management.Console)
+	if cfg.Management.Console {
+		startup = startup.With("console_path", "/console/", "allow_insecure_http", cfg.Management.AllowInsecureHTTP)
+	}
+	if checkConfig {
+		startup.Info("configuration valid")
+		return nil
+	}
 
 	store, err := channel.Open(cfg.Tokens.StatePath, cfg.AgentSigningSecret, cfg.Tokens.SigningSecret, acceptKeyChange)
 	if err != nil {
@@ -142,8 +184,6 @@ func runServe(args []string) error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	}
-
-	splitTunnel := cfg.TunnelListen != "" && cfg.TunnelListen != cfg.Listen
 
 	mainMux := http.NewServeMux()
 	bearerVerifier := hubauth.NewChannelBearerVerifier(store)
@@ -194,11 +234,7 @@ func runServe(args []string) error {
 		}()
 	}
 
-	if splitTunnel {
-		logger.Info("starting revmcp-hub", "version", version, "mcp_listen", cfg.Listen, "tunnel_listen", cfg.TunnelListen)
-	} else {
-		logger.Info("starting revmcp-hub", "version", version, "listen", cfg.Listen, "tunnel_listen", cfg.Listen)
-	}
+	startup.Info("starting revmcp-hub")
 
 	var firstErr error
 	select {
