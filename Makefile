@@ -1,8 +1,11 @@
-.PHONY: all build build-agent-linux-amd64 build-agent-linux-arm64 build-hub release test test-e2e vet lint verify-static clean
+.PHONY: build-native all build build-agent-linux-amd64 build-agent-linux-arm64 build-hub build-hub-linux-amd64 build-hub-linux-arm64 release test test-e2e vet lint verify-static clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -s -w -X main.version=$(VERSION)
 BIN_DIR := bin
+HOST_ARCH := $(shell uname -m | sed 's/^x86_64$$/amd64/;s/^aarch64$$/arm64/')
+TEST_AGENT := $(CURDIR)/$(BIN_DIR)/revmcp-agent-linux-$(HOST_ARCH)
+REVMCP_AGENT_BIN ?= $(TEST_AGENT)
 
 all: build
 
@@ -11,37 +14,39 @@ build: build-hub build-agent-linux-amd64 build-agent-linux-arm64
 release: build
 	bash scripts/package-release.sh "$(VERSION)"
 
-build-agent-linux-amd64:
+build-agent-linux-amd64 build-agent-linux-arm64: build-agent-linux-%:
 	@mkdir -p $(BIN_DIR)
-	cd agent && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-agent-linux-amd64 ./cmd/revmcp-agent
+	cd agent && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=$* \
+		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-agent-linux-$* ./cmd/revmcp-agent
 
-build-agent-linux-arm64:
+build-native: build-hub-linux-$(HOST_ARCH) build-agent-linux-$(HOST_ARCH)
+
+build-hub: build-hub-linux-amd64 build-hub-linux-arm64
+
+build-hub-linux-amd64 build-hub-linux-arm64: build-hub-linux-%:
 	@mkdir -p $(BIN_DIR)
-	cd agent && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-agent-linux-arm64 ./cmd/revmcp-agent
+	cd hub && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=$* \
+		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-hub-linux-$* ./cmd/revmcp-hub
+	@# Preserve the original standalone amd64 executable for deployment scripts.
+	@if [ "$*" = amd64 ]; then ln -f $(BIN_DIR)/revmcp-hub-linux-amd64 $(BIN_DIR)/revmcp-hub; fi
 
-build-hub:
-	@mkdir -p $(BIN_DIR)
-	cd hub && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-hub ./cmd/revmcp-hub
+verify-static: build-agent-linux-amd64 build-agent-linux-arm64
+	@set -e; for arch in amd64 arm64; do \
+		binary="$(BIN_DIR)/revmcp-agent-linux-$$arch"; \
+		headers=$$(LC_ALL=C readelf -l "$$binary"); \
+		if echo "$$headers" | grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]'; then \
+			echo "Expected a static ELF binary at $$binary" >&2; exit 1; \
+		fi; \
+		ls -lh "$$binary"; \
+	done
 
-verify-static: build-agent-linux-amd64
-	@echo "Checking static linkage of $(BIN_DIR)/revmcp-agent-linux-amd64:"
-	@if command -v ldd >/dev/null 2>&1; then \
-		out=$$(ldd $(BIN_DIR)/revmcp-agent-linux-amd64 2>&1 || true); \
-		echo "$$out"; \
-		echo "$$out" | grep -E "not a dynamic executable|statically linked" >/dev/null; \
-	fi
-	@ls -lh $(BIN_DIR)/revmcp-agent-linux-amd64
-
-test:
+test: build-agent-linux-$(HOST_ARCH)
 	cd proto && mise exec -- go test -race -v ./...
 	cd agent && mise exec -- go test -race -v ./...
-	cd hub   && mise exec -- go test -race -v ./...
+	cd hub   && REVMCP_AGENT_BIN="$(REVMCP_AGENT_BIN)" mise exec -- go test -race -v ./...
 
-test-e2e: build-agent-linux-amd64
-	cd hub && REVMCP_AGENT_BIN=$(CURDIR)/$(BIN_DIR)/revmcp-agent-linux-amd64 mise exec -- go test -race -v ./internal/e2e/...
+test-e2e: build-agent-linux-$(HOST_ARCH)
+	cd hub && REVMCP_AGENT_BIN="$(REVMCP_AGENT_BIN)" mise exec -- go test -race -count=1 -v ./internal/e2e/...
 
 vet:
 	cd proto && mise exec -- go vet ./...
@@ -54,4 +59,4 @@ lint:
 	cd hub   && mise exec -- golangci-lint run --config ../.golangci.yml ./...
 
 clean:
-	rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) hub/internal/console/dist

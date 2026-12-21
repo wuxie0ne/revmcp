@@ -14,6 +14,8 @@ destination="$root/bin/release/$version"
 staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
 source_date=$(git log -1 --format=%ct)
+source_ref=$version
+if [[ $version == *-dev.* ]]; then source_ref=$(git rev-parse HEAD); fi
 
 copy_licenses() {
   local module_dir=$1 arch=$2 licenses=$3
@@ -43,7 +45,10 @@ copy_licenses() {
 }
 
 package() {
-  local role=$1 arch=$2 binary=$3
+  local role=$1 arch=$2
+  local binary="bin/revmcp-$role-linux-$arch"
+  local executable="revmcp-agent-linux-$arch"
+  if [[ $role == hub ]]; then executable=revmcp-hub; fi
   local name="revmcp-$role-$version-linux-$arch"
   local package_dir="$staging/$name"
 
@@ -52,22 +57,30 @@ package() {
     return 1
   fi
 
-  install -D -m 0755 "$binary" "$package_dir/$(basename -- "$binary")"
+  install -D -m 0755 "$binary" "$package_dir/$executable"
   install -m 0644 LICENSE README.md "$package_dir/"
   install -D -m 0644 -t "$package_dir/docs/assets" docs/assets/architecture{,-mobile}.svg
+  local online_paths='(docs|deploy)/'
   if [[ $role == hub ]]; then
+    online_paths='docs/(development|implementation-plan|prd)\.md'
     install -D -m 0644 deploy/hub.channels.example.yaml "$package_dir/deploy/hub.channels.example.yaml"
     install -m 0644 deploy/nginx.example.conf "$package_dir/deploy/"
+    install -D -m 0644 -t "$package_dir/docs" docs/{operations,tools,design}.md
+    install -D -m 0644 docs/releases/v0.2.1.md "$package_dir/docs/releases/v0.2.1.md"
   fi
+  # Keep bundled manuals usable offline. Link other README references to
+  # the matching release source instead of absent files in the archive.
+  sed -E -i "s@\]\(($online_paths)@](https://github.com/wuxie0ne/revmcp/blob/$source_ref/\1@g" "$package_dir/README.md"
   copy_licenses "$role" "$arch" "$package_dir/third-party-licenses"
 
   tar --sort=name --mtime="@$source_date" --owner=0 --group=0 --numeric-owner \
     -C "$staging" -cf - "$name" | gzip -n > "$staging/$name.tar.gz"
 }
 
-package hub amd64 bin/revmcp-hub
-package agent amd64 bin/revmcp-agent-linux-amd64
-package agent arm64 bin/revmcp-agent-linux-arm64
+for arch in amd64 arm64; do
+  package hub "$arch"
+  package agent "$arch"
+done
 
 (cd "$staging" && sha256sum -- *.tar.gz > SHA256SUMS)
 mkdir -p "$destination"
