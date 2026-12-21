@@ -24,6 +24,19 @@ sequenceDiagram
 
 Hub 按 `(channel_id, target_id)` 查找在线连接。同一渠道中，`/mcp` 从工具参数读取目标名，`/mcp/{target_id}` 从 URL 绑定目标名。管理员通过独立的 [Admin HTTP API](#admin-http-api) 签发和轮换凭证，示例反代不对外暴露该接口。
 
+### 浏览器入口
+
+`web/` 使用 Vue、TypeScript 和 Vite。构建后的静态资源通过 Go `embed` 嵌入 Hub。仅当 `management.console` 开启时在北向端口挂载 `/console/`。登录页公开，仅包含静态代码。页面禁止跨源请求、嵌入框架和加载外部脚本，凭证仅保留在单页内存中。
+
+- `GET /console/api/settings` 公开且禁止缓存，仅返回 `allow_insecure_http` 布尔值。在非安全上下文，登录页无凭证地读取同源设置，仅在 HTTP 且响应明确返回 `true` 时启用登录。设置缺失、格式错误或请求失败时均禁用登录。此开关不改变 API 鉴权，也不依据代理请求头判断访问权限。
+- `GET /console/api/overview` 使用管理员 Bearer，返回 Hub 版本与协议范围、解析后的渠道预设、渠道元数据和在线连接快照。列表不包含密钥和原始凭证。连接的注册到期时间来自注册表，独立于当前渠道凭证。
+- `GET /console/api/access` 使用渠道 MCP Bearer，只返回该渠道身份、授权范围、到期时间和 Hub 版本信息。浏览器通过聚合 MCP 的 `list_targets` 取得可见目标，通过单机端点调用工具。
+- 管理写操作复用 Admin API。输入渠道名确认切换后，浏览器调用 `reveal/mcp`，只取渠道 MCP Bearer，取消未完成的管理员请求并清除管理员身份。用新身份获取授权目标后，才访问选中的单机端点。MCP 请求不会携带管理员令牌。
+- 概览和渠道列表分别读取渠道元数据与按渠道 ID 分组的连接快照。注册表在读锁内遍历一次，跳过未完成握手的连接，解锁后排序。两份快照之间可能发生上下线，工具调用仍要重新检查授权与连接。桌面端先做全文搜索和状态筛选，再按每页 25 项渲染。批量下线由 Hub 重新确定符合到期条件的连接。
+- 诊断页从指定目标的 `remote_output` 首个文本块读取结构化数据，保留原始响应。命令退出码来自边界头，计时信息来自 Hub 的独立内容块。日志和命令正文作为文本显示，不能作为 HTML、指令或状态元数据执行。
+
+同名主机可以断线后重新注册。Hub 在管理员概览和 `list_targets` 中返回同一条连接的 `connected_at`，使用 Hub 记录的 UTC 时间并保留原始精度。Web 通过 `tools/call` 的 `params._meta["revmcp/connectedAt"]` 原样传回该值。Hub 完成权限、目标和限流检查后，在准备调用的那条连接上核对时间、模式及能力。时间不符则拒绝并审计，避免把命令或文件发给后来注册的同名主机。省略此元数据的已有客户端按渠道和目标 ID 选择当前连接。该条件只用于防止误操作，不授予任何权限。
+
 ### 多模块解耦
 - `proto/`（Go 1.23+，零外部依赖）：定义南向长度前缀帧协议与所有 RPC DTO。
 - `agent/`（Go 1.23+，`CGO_ENABLED=0` 静态编译）：仅引入 `coder/websocket`、`hashicorp/yamux`、`mvdan.cc/sh/v3`。
@@ -37,12 +50,13 @@ Hub 按 `(channel_id, target_id)` 查找在线连接。同一渠道中，`/mcp` 
 - 双方均可 `OpenStream()`，固定一端 Client 一端 Server 避免 Stream ID 奇偶冲突。
 
 ### `coder/websocket` + `yamux` 连接配置
-1. **独立生命周期 Context**：使用 `context.WithCancel(context.Background())` 传入 `websocket.NetConn`，绝不使用 `http.Request.Context()`。
-2. **显式调大 ReadLimit**：包装前调用 `wsConn.SetReadLimit(4 * 1024 * 1024)`，避免默认 32KB 截断导致连接断开。
+1. **连接生命周期**：Hub 使用独立于 HTTP 升级请求的 Context。Agent 为每次连接从进程运行 Context 派生可取消的子 Context，连接结束立即释放。
+2. **显式调大 ReadLimit**：`websocket.NetConn` 会重置读取限制，双方在包装之后、开始读取前调用 `wsConn.SetReadLimit(4 * 1024 * 1024)`。
 3. **保活配置**：`yamux.Config` 开启 `EnableKeepAlive: true`、`KeepAliveInterval: 10 * time.Second`、`ConnectionWriteTimeout: 15 * time.Second`，并将 `LogOutput` 重定向至 `io.Discard`（避免正常关闭刷屏）。
 
 ### 级联取消机制
 - 每条 `yamux.Stream` 承载一次独立 RPC（1 Request + 1 Response）。
+- Web 使用 MCP 2026-07-28 的单次无状态 POST，发送协议头、工具名和请求元数据。SDK 开启 `PropagateRequestCancellation`，浏览器中止 HTTP 请求时取消工具 Context。旧 MCP 客户端的取消语义由所用北向协议决定。
 - Hub 在 `ctx.Done()` 时立即调用 `stream.Close()`；
 - Agent 端 RPC 分发器在读完请求帧和上传字节后启动轻量 watcher goroutine 监听该 `stream` 的 `EOF`/重置事件，一旦对端关闭流立即 `cancel()` 当前 handler 的 `context`，触发 `syscall.Kill(-pid, syscall.SIGKILL)` 查杀进程组。
 
@@ -100,7 +114,7 @@ Hub 先验证两个区间均为正整数闭区间且交集非空，选取交集�
 ## 4. 北向 MCP 协议与 Admin 接口契约
 
 ### MCP 端点
-- 使用 `github.com/modelcontextprotocol/go-sdk` 的 `mcp.NewStreamableHTTPHandler(..., &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})`（注：`Stateless: true` 下 `GET`/`DELETE` 返回 `405 Method Not Allowed`），并在单机隔离 Server 间复用 `mcp.NewSchemaCache()`。
+- 使用 `github.com/modelcontextprotocol/go-sdk` 的 `mcp.NewStreamableHTTPHandler(..., &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, PropagateRequestCancellation: true})`（注：`Stateless: true` 下 `GET`/`DELETE` 返回 `405 Method Not Allowed`），并在单机隔离 Server 间复用 `mcp.NewSchemaCache()`。
 - MCP 路由通过 `auth.RequireBearerToken` 对每个 HTTP 请求验证渠道 Bearer，过期或失效凭证返回 `401`。已有 MCP 客户端会话发起的新请求也走相同的认证。工具处理器通过 `req.Extra.TokenInfo` 校验 scope 与目标规则。
 - 路由策略：
   - `/mcp`：聚合端点，所有远程工具均接收 `target_id`；
@@ -129,15 +143,18 @@ Hub 先验证两个区间均为正整数闭区间且交集非空，选取交集�
 | `GET /admin/channels` | 返回带在线目标的渠道元数据数组。 |
 | `GET /admin/channels/{channel}` | 返回单个渠道元数据对象。 |
 | `POST /admin/channels/{channel}/reveal` | 返回指定渠道仍有效的凭证原值。 |
+| `POST /admin/channels/{channel}/reveal/mcp` | 管理员切换身份时使用，只重显有效的 MCP Bearer。审计记为 `admin.channel.reveal`，`kind=mcp`。 |
 | `POST /admin/channels/{channel}/rotate/{kind}` | 轮换该类凭证并返回新值。 |
 | `POST /admin/channels/{channel}/revoke/{kind}` | 吊销该类凭证。 |
-| `POST /admin/channels/{channel}/targets/{target_id}/shutdown` | 下线该渠道内的目标。 |
+| `POST /admin/channels/{channel}/targets/{target_id}/shutdown` | 下线该渠道内的目标。Web 提交所选连接的 `connected_at`，已被替换时返回 `409`。原有 CLI 可省略该字段。 |
 | `POST /admin/targets/expired/shutdown` | 按各在线连接注册时的凭证到期时间，向所有符合条件的 Agent 请求退出。返回逐目标结果。 |
 | `DELETE /admin/channels/{channel}` | 吊销整组凭证并断开该渠道的在线目标。 |
 
 `kind` 取 `agent` 或 `mcp`。渠道管理响应带 `Cache-Control: no-store`。目标下线请求可指定 `reason` 和 `self_destruct`。
 
 ## 5. Agent 命令执行、会话与输出限制
+
+Agent 读取注册凭证后、创建执行器之前清除自身环境中的 `REVMCP_ENROLL_TOKEN`。隧道客户端仍持有重连凭证。此措施防止命令与持久 Shell 继承该变量，不提供操作系统级的进程隔离。
 
 1. **进程组隔离与查杀**：`cmd.Stdin = nil` + `SysProcAttr{Setpgid: true}` + 取消/超时后 `syscall.Kill(-pid, syscall.SIGKILL)`。
 2. **首尾保留截断缓冲区（`HeadTailBuffer`）**：默认上限 `32 KiB`（最大 `128 KiB`），保留头部 `25%` + 环形尾部 `75%`，避免内存膨胀。
@@ -150,7 +167,7 @@ Hub 先验证两个区间均为正整数闭区间且交集非空，选取交集�
 - **传输灵活性**：Hub 保持纯 HTTP（配合前置 Nginx/Caddy 终结 TLS 或内网高位端口直连），支持通过 `tunnel_listen` / `--tunnel-listen` 将南向 `/agent/ws` 隔离到独立端口；Agent 原生支持 `wss://`（可选 `--ca-cert` 加载内网自签 CA）及 `ws://`（纯 HTTP + 高位端口）。
 - **北向认证与路由**：渠道 Bearer 使用独立密钥签名，获准访问本渠道内匹配目标规则的节点。调用须符合 scope 和目标规则，限流键按渠道、调用者和目标区分。
 - **Agent 文件路径防线**：`fs.read` / `fs.grep` 在拒绝目录、FIFO、Socket 与设备文件之外，默认内置高危凭据路径黑名单（`/etc/shadow`、`/proc/*/environ`、`/root/.ssh/*`、`/home/*/.ssh/*` 等），支持 `--allow-path`、`--deny-path`（含符号链接穿透解析检查）及 `--no-default-deny`。
-- **结构化 JSONL 审计**：每条 `tools/call` 与 Admin 操作（无论放行或拒绝）写入 `ts`, `trace_id`, `user`, `channel_id`（渠道操作）, `target_id`, `tool`, `args_redacted`, `decision`, `reason`, `exit_code`, `duration_ms`, `truncated`，`trace_id` 透传至 Agent RPC，绝不记录原始 Token。
+- **结构化 JSONL 审计**：每条 `tools/call` 与 Admin 操作（无论放行或拒绝）写入 `ts`, `trace_id`, `user`, `channel_id`（渠道操作）, `target_id`, `tool`, `args_redacted`, `decision`, `reason`, `exit_code`, `duration_ms`, `truncated`，`trace_id` 透传至 Agent RPC，仅保留操作类型、数值限制、覆盖标记等允许记录的元数据。命令、路径、会话 ID、正则和自由文本均脱敏，MCP 错误原因归类后写入。结果包含截断或退出码时同步记录，写入失败输出告警。
 
 ### 渠道状态和注册顺序
 

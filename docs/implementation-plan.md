@@ -10,6 +10,7 @@
 | **Phase 3: 会话与运维完善** | ✅ 已完成 | `shell_session` 持久化会话池（保留 `cd`/环境变量、随机 Sentinel 退出码、上限与空闲回收、零僵尸进程）、Hub Admin HTTP API 和 `revmcp-hub target` CLI、真实静态二进制自毁与 `--ttl` E2E 测试 | 会话保留工作目录与环境变量，空闲超时自动回收。远程自毁后进程退出，磁盘上的二进制已删除。 |
 | **Phase 4: 渠道凭证管理** | ✅ 已完成 | 渠道签发、状态持久化、重显、轮换和吊销。统一使用渠道凭证接入，独立管理员认证，支持 `target kick --expired`。 | 并发同名拒绝、跨渠道同名隔离、吊销持久化、换钥后旧凭证拒绝、已有 MCP 会话的下一次调用在 Bearer 到期后收到 401。轮换后，批量下线仍按旧连接使用的凭证到期时间判断。 |
 | **Phase 5: 单文件传输** | ✅ 已完成 | MCP 单文件上传和下载，10 MB 上限，上传复用执行权限，gzip 自适应编码，CLI 和部署示例 | 真实 Agent 可往返传输 10,000,000 字节。超限、摘要不符、无授权、敏感路径、符号链接和默认覆盖均拒绝。 |
+| **Phase 6: Web 管理台与协议协商** | 本地已验收 | 管理员与渠道登录、接入向导、在线主机、只读诊断、单机开发测试、RPC 版本选择 | 旧握手拒绝；高低版本按交集协商；浏览器通过现有权限链完成文件往返、命令取消及凭证管理。 |
 
 ## 2. Phase 4 验收记录
 
@@ -54,3 +55,29 @@
 
 - 按 [README](../README.md) 的跨主机示例在同一台 Linux arm64 主机上启动 Hub、Nginx 和两个 Agent 进程。Nginx 使用临时证书，测试监听 `127.0.0.1:18443`，模板对外端口为 443。两个 Agent 经 WSS 注册为 `open-1` 和 `open-2`。HTTPS 聚合端点列出两个目标，聚合和单机端点均能查询对应主机的系统信息，代理未转发管理接口。
 - 在浏览器中检查桌面与窄屏布局。三个本地发行归档均通过 SHA-256 校验，并包含 README 引用的两份 SVG。指定 arm64 Agent 后，全量测试和独立端到端测试通过，`make vet`、`make lint`、`make build` 和 `make verify-static` 通过。未运行 Docker 兼容性测试。
+
+## 6. Phase 6 本地验收记录
+
+- [管理台](operations.md#web-管理台)使用 Vue 3、TypeScript 和 Vite 构建，资源随 Hub 嵌入。管理员可管理渠道和连接。渠道用户可诊断主机、查看日志和执行[单机开发测试](tools.md#单机开发测试)。当前 Web 支持单次非交互命令和按路径传输文件，暂不含 PTY、在线编辑或多用户角色管理。
+- [协议契约](design.md#hub-与-agent-版本协商)从 RPC 2 开始。[区间测试](../proto/protocol_test.go)覆盖双向重叠、边界、空区间和错误选择。[Hub](../hub/internal/tunnel/tunnel_test.go)和 [Agent](../agent/internal/tunnel/tunnel_test.go)分别检查无效请求和应答。文件协议不同时基础诊断仍可用。
+- 在 Linux arm64 用改动前的 `e9b1891` 和工作区代码构建二进制。旧 Hub 与新 Agent、新 Hub 与旧 Agent 都拒绝注册。保留临时渠道状态和密钥后，原凭证连接新版两端成功。浏览器测试使用不同的 Hub 和 Agent 构建版本字符串，实际协商 RPC 2。更高版本范围使用测试对端模拟。
+- [浏览器测试](../web/tests/console.test.mjs)在 Chromium 桌面和窄屏视口使用随机回环端口、一次性凭证与真实二进制，覆盖登录、签发、切换渠道、原生诊断、日志文本隔离、命令执行与取消后远程 PID 消失、吊销、轮换、下线、删除及只读入口限制。已核对 gzip 下载、默认拒绝覆盖、显式覆盖和 10,000,000 字节随机文件往返。
+- 断线重连回归连续建连 12 次，检查父 Context 未结束时等待协程已回收。审计回归覆盖拒绝命令、远端错误、日志表达式、会话退出码和截断状态。修正 WebSocket 包装后读取上限的设置顺序。
+- 本地通过 `make test vet lint build verify-static test-e2e test-web`、`make build-native`、前端格式检查和 `git diff --check`。三个本地预打包归档通过 SHA-256 验证。核对了 Hub 包中嵌入资源、前端许可证和操作文档。在独立目录运行原生 Hub，验证开启管理台时可加载完整页面，省略开关时管理页面及其元数据接口返回 404，既有 Admin API 可用。
+- 本机验证了 amd64、arm64 静态 Agent 和本地 Alpine arm64 容器内的版本输出。未在 amd64 主机运行，未重跑 Dockerfile 的 Alpine 3.20 与 CentOS 7 阶段，未触发远端 CI 或发布。
+
+### 远程 HTTP 登录回归
+
+- 在 Linux arm64 复现旧 Hub 拒绝解析 `management.allow_insecure_http`。用临时状态、一次性密钥和回环端口验证新原生二进制，开关为真时显示启动警告，省略或关闭时默认禁止远程 HTTP 登录。单独开启此项不会挂载已关闭的管理台。
+- Chromium 通过仅在本机解析的测试域名访问 HTTP，设置接口缺失、错误或返回字符串 `"true"` 时均禁用登录。明确启用后，浏览器在没有 Web Crypto 和异步剪贴板 API 的情况下通过凭证复制、渠道切换、10 MB 文件校验往返和命令取消测试。默认回环访问也通过同一组操作测试。
+- 临时 Nginx 使用本机 HTTP 上游，复现回环 MCP 拒绝外部 Host 的 403。按示例转发上游 Host 后，`list_targets` 返回 200，无效凭证返回 401，`/console/` 和 `/admin/channels` 返回 404。复跑全量构建、检查、端到端和浏览器测试通过。三份本地归档校验通过，Hub 包含 SHA-256 依赖的许可证。
+
+### 桌面管理台与部署体验
+
+- 本轮管理台仅面向桌面。重做登录、渠道和主机列表、接入向导、诊断与单机测试页面。在 1024 × 768 和 1440 × 900 的 Chromium 中验证了两类身份、单独重显 MCP 凭证、跨页搜索、刷新缩页、命令草稿清理、日志文本隔离和 10 MB 上传下载。用 Bash 检查向导生成的 IPv6 地址、自动退出时间和包含空格、引号及通配符的路径参数。
+- 复现同名主机重连后旧操作会发给新连接的问题。[Hub 回归](../hub/internal/mcpserver/server_test.go)和[管理接口回归](../hub/internal/admin/admin_test.go)验证旧连接的工具调用与下线请求均在派发前拒绝并审计。浏览器测试在等待确认命令时替换真实 Agent，确认写入没有发生，重新选择后命令为空。已有客户端可省略连接时间。
+- [真实进程回归](../hub/internal/e2e/e2e_test.go)先复现子命令继承注册凭证，再验证清除环境变量后，单次命令和持久会话均不再继承它。注册和重连继续使用隧道客户端持有的值。
+- 以 500 个渠道、每个渠道 10 台主机对比[连接快照](../hub/internal/registry/registry_test.go)。在本机 Linux arm64 上，分组和排序由约 46 毫秒降至约 1 毫秒，每次分配从约 152 KB 增至 217 KB。此项不含 HTTP 和 JSON 编码。在 1366 × 768 Chromium 中使用同规模模拟数据，从切换页面到第二帧的耗时从约 3.8 秒降至约 40 毫秒。分页后渲染 25 行，页面元素从 135,091 个降至 776 个。浏览器仍接收完整列表。
+- [配置检查](../hub/cmd/revmcp-hub/main_test.go)覆盖端口已占用、覆盖监听地址、未知字段、多个 YAML 文档和互斥的换钥参数。用临时配置确认 `--check-config` 输出管理台路径与 HTTP 开关，不写渠道状态、锁或审计文件。
+- Linux arm64 本机通过 `make test vet lint build verify-static test-e2e test-web build-native`、前端格式检查、文档链接及示例检查和 `git diff --check`。两个架构的 Hub 和 Agent 共四个本地预打包归档通过 SHA-256、ELF 架构和静态链接检查。解包后用一次性凭证及回环端口验证 README 中的签发、登录页资源、目标列表和三项原生诊断。
+- 通过临时 QEMU 用户态模拟器运行 amd64 版 Hub 端到端测试，连接原生 arm64 Agent。反向组合使用原生 arm64 Hub 和模拟 amd64 Agent 通过两组浏览器流程。模拟测试未启用 amd64 竞态检测。未在原生 amd64 主机运行，未运行 Dockerfile 的 Alpine 和 CentOS 7 阶段，未触发远端 CI、发布或线上部署。
