@@ -79,6 +79,15 @@ func TestChannelAdminShutdown(t *testing.T) {
 	mux := http.NewServeMux()
 	NewHandler(reg, store, policy.NewAuditLoggerWithWriter(&auditBuf)).RegisterRoutes(mux, verifier, policies)
 
+	stale := httptest.NewRequest(http.MethodPost, "/admin/channels/prod/targets/prod-01/shutdown",
+		strings.NewReader(`{"reason":"stale","connected_at":"2020-01-01T00:00:00Z"}`))
+	stale.Header.Set("Authorization", "Bearer "+token)
+	rejected := httptest.NewRecorder()
+	mux.ServeHTTP(rejected, stale)
+	if rejected.Code != http.StatusConflict || caller.lastReq.Reason != "" || !strings.Contains(auditBuf.String(), `"decision":"deny"`) {
+		t.Fatalf("stale shutdown must be denied before RPC, got %d", rejected.Code)
+	}
+
 	for _, tc := range []struct {
 		path   string
 		bearer string

@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -15,6 +16,8 @@ type Caller interface {
 	Close() error
 }
 
+var ErrConnectionChanged = errors.New("target connection changed")
+
 // Entry represents a live registered Agent in the Hub registry.
 type Entry struct {
 	ChannelID           string
@@ -24,6 +27,11 @@ type Entry struct {
 	EnrollmentExpiresAt time.Time
 	Generation          uint64
 	pending             bool
+}
+
+// ConnectionTime preserves the full precision of the Hub's registration timestamp.
+func (e *Entry) ConnectionTime() string {
+	return e.ConnectedAt.Format(time.RFC3339Nano)
 }
 
 type key struct {

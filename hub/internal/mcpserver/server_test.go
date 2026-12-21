@@ -375,3 +375,40 @@ func TestUnknownFileProtocolDegradesOnlyTransfer(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCallsBoundToSelectedConnection(t *testing.T) {
+	store, c := issueMCPTestChannel(t, []string{policy.ScopeRead, policy.ScopeExecFull})
+	reg := registry.New()
+	host := proto.AgentInfo{TargetID: "prod-a", Mode: proto.ModeFull, FileTransferVersion: proto.FileTransferVersion}
+	addTestTarget(t, reg, c.ChannelID, host)
+	original, _ := reg.GetIn(c.ChannelID, host.TargetID)
+	var audit bytes.Buffer
+	mux := http.NewServeMux()
+	NewGateway("test", reg, policy.NewAuditLoggerWithWriter(&audit)).RegisterRoutes(mux, hubauth.NewChannelBearerVerifier(store))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	call := func(tool, args, stamp string) string {
+		audit.Reset()
+		_, body := postMCP(t, ts.URL+"/mcp/prod-a", c.Bearer,
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`","arguments":`+args+`,"_meta":{"revmcp/connectedAt":`+stamp+`}}}`)
+		return body
+	}
+	stamp := `"` + original.ConnectedAt.Format(time.RFC3339Nano) + `"`
+	if body := call("get_system_info", "{}", stamp); !strings.Contains(body, "remote_output") {
+		t.Fatalf("current connection: %.240s", body)
+	}
+	reg.UnregisterIn(c.ChannelID, host.TargetID, original.Generation)
+	addTestTarget(t, reg, c.ChannelID, host)
+	for _, tc := range []struct{ tool, args, stamp string }{
+		{"exec_command", `{"command":"echo private-marker"}`, stamp},
+		{"get_system_info", "{}", stamp},
+		{"file", `{"action":"download","path":"/private-marker"}`, stamp},
+		{"get_system_info", "{}", `null`},
+		{"get_system_info", "{}", `{}`},
+	} {
+		body := call(tc.tool, tc.args, tc.stamp)
+		if !strings.Contains(body, "target connection changed") || !strings.Contains(audit.String(), `"decision":"deny"`) || strings.Contains(audit.String(), "private-marker") {
+			t.Errorf("%s on stale connection: %.240s", tc.tool, body)
+		}
+	}
+}

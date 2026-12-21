@@ -135,6 +135,7 @@ type TargetSummary struct {
 	Mode         proto.Mode        `json:"mode"`
 	Tags         map[string]string `json:"tags,omitempty"`
 	UptimeSec    int64             `json:"online_seconds"`
+	ConnectedAt  string            `json:"connected_at"`
 	Version      string            `json:"version"`
 	Protocol     int               `json:"protocol"`
 	FileTransfer bool              `json:"file_transfer"`
@@ -385,6 +386,7 @@ func (g *Gateway) handleListTargets(_ context.Context, req *mcp.CallToolRequest,
 			Mode:         e.Info.Mode,
 			Tags:         e.Info.Tags,
 			UptimeSec:    int64(time.Since(e.ConnectedAt).Seconds()),
+			ConnectedAt:  e.ConnectionTime(),
 			Version:      e.Info.Version,
 			Protocol:     e.Info.NegotiatedProtocol,
 			FileTransfer: e.Info.FileTransferVersion == proto.FileTransferVersion,
@@ -454,47 +456,11 @@ func (g *Gateway) execGrepFile(ctx context.Context, req *mcp.CallToolRequest, ta
 }
 
 func (g *Gateway) execCommand(ctx context.Context, req *mcp.CallToolRequest, targetID string, params proto.CmdExecRequest) (*mcp.CallToolResult, any, error) {
-	start := time.Now()
-	traceID := newTraceID()
-	info := tokenInfo(req)
 	args := map[string]any{"command": params.Command, "workdir": params.Workdir, "timeout_sec": params.TimeoutSec, "max_bytes": params.MaxBytes}
-
-	if err := policy.Authorize(info, policy.ScopeExecRestricted, targetID); err != nil {
-		g.auditCall(traceID, info, targetID, "exec_command", args, "deny", err.Error(), nil, time.Since(start), false)
-		return nil, nil, err
-	}
-	if err := g.checkRateLimit(info, targetID); err != nil {
-		g.auditCall(traceID, info, targetID, "exec_command", args, "deny", err.Error(), nil, time.Since(start), false)
-		return nil, nil, err
-	}
-
-	entry, ok := g.registry.GetIn(hubauth.ChannelID(info), targetID)
-	if !ok {
-		err := fmt.Errorf("target %q is offline", targetID)
-		g.auditCall(traceID, info, targetID, "exec_command", args, "deny", err.Error(), nil, time.Since(start), false)
-		return nil, nil, err
-	}
-
-	// Defense in depth: readonly targets reject exec_command at Hub as well; full targets require exec:full.
-	if entry.Info.Mode == proto.ModeReadOnly {
-		err := fmt.Errorf("target %q is in readonly mode; command execution is disabled", targetID)
-		g.auditCall(traceID, info, targetID, "exec_command", args, "deny", err.Error(), nil, time.Since(start), false)
-		return nil, nil, err
-	}
-	if entry.Info.Mode == proto.ModeFull && !policy.HasScope(info.Scopes, policy.ScopeExecFull) {
-		err := fmt.Errorf("target %q is in full mode; caller requires %q scope", targetID, policy.ScopeExecFull)
-		g.auditCall(traceID, info, targetID, "exec_command", args, "deny", err.Error(), nil, time.Since(start), false)
-		return nil, nil, err
-	}
-
 	var res proto.CmdExecResult
-	if err := entry.Caller.Call(policy.WithTraceID(ctx, traceID), proto.MethodCmdExec, params, &res); err != nil {
-		g.auditCall(traceID, info, targetID, "exec_command", args, "deny", err.Error(), nil, time.Since(start), false)
+	if err := g.callAgent(ctx, req, targetID, "exec_command", policy.ScopeExecRestricted, proto.MethodCmdExec, params, &res, args); err != nil {
 		return nil, nil, err
 	}
-
-	exitCode := res.ExitCode
-	g.auditCall(traceID, info, targetID, "exec_command", args, "allow", "", &exitCode, time.Since(start), res.Truncated)
 	result := textResult(targetID, res.ExitCode, res.Truncated, res.Output)
 	status := fmt.Sprintf("duration_ms=%d timed_out=%t dropped_bytes=%d", res.DurationMS, res.TimedOut, res.Dropped)
 	if res.Truncated {
@@ -506,13 +472,6 @@ func (g *Gateway) execCommand(ctx context.Context, req *mcp.CallToolRequest, tar
 
 func (g *Gateway) execShellSession(ctx context.Context, req *mcp.CallToolRequest, targetID, action, sessionID, command, workdir string) (*mcp.CallToolResult, any, error) {
 	args := map[string]any{"action": action, "session_id": sessionID, "command": command, "workdir": workdir}
-
-	// Defense in depth: verify target is online and in full mode before invoking session RPCs.
-	if entry, ok := g.registry.GetIn(hubauth.ChannelID(tokenInfo(req)), targetID); ok && entry.Info.Mode != proto.ModeFull {
-		err := fmt.Errorf("target %q is in %s mode; shell_session requires full mode", targetID, entry.Info.Mode)
-		g.auditCall(newTraceID(), tokenInfo(req), targetID, "shell_session", args, "deny", err.Error(), nil, 0, false)
-		return nil, nil, err
-	}
 
 	switch action {
 	case "open":
@@ -568,7 +527,7 @@ func (g *Gateway) callAgent(
 		return err
 	}
 
-	if err := checkTransferAgent(rpcMethod, entry.Info); err != nil {
+	if err := checkConnection(req, entry, rpcMethod, info.Scopes); err != nil {
 		g.auditCall(traceID, info, targetID, toolName, auditArgs, "deny", err.Error(), nil, time.Since(start), false)
 		return err
 	}
@@ -595,6 +554,31 @@ func (g *Gateway) callAgent(
 	return nil
 }
 
+// Check the exact entry used for the RPC. A target name can be reused after
+// disconnection. Clients selecting a live connection can pin it in MCP metadata.
+func checkConnection(req *mcp.CallToolRequest, entry *registry.Entry, method string, scopes []string) error {
+	if stamp, present := req.Params.Meta["revmcp/connectedAt"]; present && stamp != entry.ConnectionTime() {
+		return registry.ErrConnectionChanged
+	}
+	agent := entry.Info
+	switch method {
+	case proto.MethodCmdExec:
+		if !agent.Mode.Allows(proto.ModeRestricted) {
+			return fmt.Errorf("target %q is in %s mode; command execution is disabled", agent.TargetID, agent.Mode)
+		}
+		if agent.Mode == proto.ModeFull && !policy.HasScope(scopes, policy.ScopeExecFull) {
+			return fmt.Errorf("target %q is in full mode; caller requires %q scope", agent.TargetID, policy.ScopeExecFull)
+		}
+	case proto.MethodSessionOpen, proto.MethodSessionExec, proto.MethodSessionClose:
+		if agent.Mode != proto.ModeFull {
+			return fmt.Errorf("target %q is in %s mode; shell_session requires full mode", agent.TargetID, agent.Mode)
+		}
+	default:
+		return checkTransferAgent(method, agent)
+	}
+	return nil
+}
+
 func (g *Gateway) auditCall(
 	traceID string,
 	info *sdkauth.TokenInfo,
@@ -615,6 +599,8 @@ func (g *Gateway) auditCall(
 	// Never persist raw RPC errors, which may quote commands, paths or payloads.
 	if decision == "deny" {
 		switch {
+		case reason == registry.ErrConnectionChanged.Error():
+			reason = "stale target connection"
 		case strings.HasPrefix(reason, "rate limit exceeded"):
 			reason = "rate limit exceeded"
 		case strings.HasPrefix(reason, "missing required scope"):
