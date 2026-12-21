@@ -113,3 +113,17 @@ func TestRateLimiterAllowAndRefill(t *testing.T) {
 		t.Fatal("expected call after refill to be allowed")
 	}
 }
+
+func TestAuditFreeTextAndUnknownFields(t *testing.T) {
+	var buf bytes.Buffer
+	args := map[string]any{"action": "run", "max_bytes": 4096}
+	for _, key := range []string{"command", "path", "filter", "session_id", "workdir", "pattern", "reason", "tag", "unknown", "encoding", "kind"} {
+		args[key] = "sensitive-marker"
+	}
+	if err := NewAuditLoggerWithWriter(&buf).Log(AuditEntry{ArgsRedacted: args}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "sensitive-marker") || !strings.Contains(buf.String(), `"action":"run"`) || !strings.Contains(buf.String(), `"max_bytes":4096`) {
+		t.Fatal("unsafe or incomplete metadata")
+	}
+}

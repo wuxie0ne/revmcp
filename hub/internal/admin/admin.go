@@ -176,7 +176,7 @@ func (h *Handler) requestShutdown(ctx context.Context, traceID string, info *sdk
 	decision, reason := "allow", ""
 	switch {
 	case err != nil:
-		decision, reason = "deny", err.Error()
+		decision, reason = "deny", "shutdown RPC failed"
 	case !res.Accepted:
 		decision, reason = "deny", "Agent did not accept the shutdown request"
 	}

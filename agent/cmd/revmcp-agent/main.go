@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -91,6 +92,12 @@ func main() {
 	if token == "" {
 		token = os.Getenv("REVMCP_ENROLL_TOKEN")
 	}
+	// The tunnel keeps the token for reconnection. Child commands and
+	// persistent shells must never inherit it, even when --token is set.
+	if err := os.Unsetenv("REVMCP_ENROLL_TOKEN"); err != nil {
+		logger.Error("could not clear enrollment token from process environment", "err", err)
+		os.Exit(1)
+	}
 	if hubURL == "" || token == "" || strings.TrimSpace(targetID) == "" {
 		logger.Error("Hub URL, enrollment token, and --target-id are required")
 		os.Exit(2)
@@ -137,7 +144,7 @@ func main() {
 		NoDefaultDeny: noDefaultDeny,
 	})
 
-	var remoteSelfDestruct bool
+	var remoteSelfDestruct atomic.Bool
 	var client *tunnel.Client
 
 	handler := func(rpcCtx context.Context, req proto.Request) (any, *proto.RPCError) {
@@ -309,9 +316,9 @@ func main() {
 				_ = json.Unmarshal(req.Params, &p)
 			}
 			if p.SelfDestruct {
-				remoteSelfDestruct = true
+				remoteSelfDestruct.Store(true)
 			}
-			logger.Info("received remote shutdown directive", "reason", p.Reason, "self_destruct", p.SelfDestruct)
+			logger.Info("received remote shutdown directive", "self_destruct", p.SelfDestruct)
 			go func() {
 				time.Sleep(100 * time.Millisecond)
 				stop()
@@ -353,7 +360,7 @@ func main() {
 		logger.Error("agent exited with error", "err", err)
 	}
 
-	if selfDestruct || remoteSelfDestruct {
+	if selfDestruct || remoteSelfDestruct.Load() {
 		if err := removeSelfBinary(); err != nil {
 			logger.Warn("self-destruct failed", "err", err)
 		} else {

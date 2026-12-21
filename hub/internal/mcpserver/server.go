@@ -573,7 +573,20 @@ func (g *Gateway) callAgent(
 		return err
 	}
 
-	g.auditCall(traceID, info, targetID, toolName, auditArgs, "allow", "", nil, time.Since(start), false)
+	var exitCode *int
+	var truncated bool
+	switch res := resultDst.(type) {
+	case *proto.CmdExecResult:
+		exitCode = &res.ExitCode
+		truncated = res.Truncated
+	case *proto.FSReadResult:
+		truncated = res.Truncated
+	case *proto.FSGrepResult:
+		truncated = res.Truncated
+	case *proto.ProcListResult:
+		truncated = res.Truncated
+	}
+	g.auditCall(traceID, info, targetID, toolName, auditArgs, "allow", "", exitCode, time.Since(start), truncated)
 	return nil
 }
 
@@ -593,6 +606,21 @@ func (g *Gateway) auditCall(
 	user := "anonymous"
 	if info != nil && info.UserID != "" {
 		user = info.UserID
+	}
+	// Never persist raw RPC errors, which may quote commands, paths or payloads.
+	if decision == "deny" {
+		switch {
+		case strings.HasPrefix(reason, "rate limit exceeded"):
+			reason = "rate limit exceeded"
+		case strings.HasPrefix(reason, "missing required scope"):
+			reason = "missing required scope"
+		case strings.HasSuffix(reason, "is offline"):
+			reason = "target offline"
+		case strings.HasSuffix(reason, "not in caller allowed_targets"):
+			reason = "target not allowed"
+		default:
+			reason = "request denied or RPC failed"
+		}
 	}
 	_ = g.audit.Log(policy.AuditEntry{
 		TraceID:      traceID,

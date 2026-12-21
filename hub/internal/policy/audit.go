@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/revmcp/revmcp/hub/internal/channel"
 )
 
 // AuditEntry represents one structured JSONL audit log line emitted for every tools/call.
@@ -55,9 +57,17 @@ func NewAuditLoggerWithWriter(w io.Writer) *AuditLogger {
 }
 
 // Log writes a single redacted JSONL audit entry.
-func (a *AuditLogger) Log(entry AuditEntry) error {
+func (a *AuditLogger) Log(entry AuditEntry) (err error) {
+	defer func() {
+		if err != nil {
+			slog.Error("audit write failed", "trace_id", entry.TraceID)
+		}
+	}()
 	if entry.Timestamp.IsZero() {
 		entry.Timestamp = time.Now().UTC()
+	}
+	if entry.TargetID != "" && !channel.ValidName(entry.TargetID) {
+		entry.TargetID = "[REDACTED]"
 	}
 	if entry.ArgsRedacted != nil {
 		entry.ArgsRedacted = RedactMap(entry.ArgsRedacted)
@@ -71,7 +81,10 @@ func (a *AuditLogger) Log(entry AuditEntry) error {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	_, err = a.w.Write(line)
+	n, err := a.w.Write(line)
+	if err == nil && n != len(line) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 
@@ -85,21 +98,28 @@ func (a *AuditLogger) Close() error {
 	return nil
 }
 
-// RedactMap masks sensitive argument keys before writing to audit logs.
+// RedactMap retains only known operational metadata. Free-form text can
+// contain credentials even in denied calls or in unexpected argument keys.
 func RedactMap(in map[string]any) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		lower := strings.ToLower(k)
-		if strings.Contains(lower, "token") ||
-			strings.Contains(lower, "secret") ||
-			strings.Contains(lower, "password") ||
-			strings.Contains(lower, "authorization") ||
-			strings.Contains(lower, "apikey") ||
-			strings.Contains(lower, "api_key") {
-			out[k] = "[REDACTED]"
-			continue
+		out[k] = "[REDACTED]"
+		switch k {
+		case "offset", "tail_lines", "max_bytes", "max_matches", "limit", "timeout_sec", "size", "wire_size", "matched", "failed", "self_destruct", "overwrite":
+			switch v.(type) {
+			case int, int64, *int64, bool, nil:
+				out[k] = v
+			}
+		case "action", "kind", "encoding":
+			switch v {
+			case "open", "run", "close", "upload", "download", "agent", "mcp", "identity", "gzip":
+				out[k] = v
+			}
+		case "channel":
+			if name, ok := v.(string); ok && channel.ValidName(name) {
+				out[k] = name
+			}
 		}
-		out[k] = v
 	}
 	return out
 }

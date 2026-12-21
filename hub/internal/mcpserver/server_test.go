@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -300,5 +301,54 @@ func TestFileUploadRequiresFullAgentAndExecutionScope(t *testing.T) {
 				t.Fatalf("expected rejection %q, got %s", tc.rejected, body)
 			}
 		})
+	}
+}
+
+type auditCaller struct{ fakeCaller }
+
+func (*auditCaller) Call(_ context.Context, _ string, _ any, dst any) error {
+	switch v := dst.(type) {
+	case *proto.FSReadResult:
+		v.Truncated = true
+	case *proto.CmdExecResult:
+		v.Truncated = true
+		v.ExitCode = 7
+	default:
+		return errors.New("private-marker")
+	}
+	return nil
+}
+
+func TestAuditTracksResultsAndOmitsSensitiveInput(t *testing.T) {
+	store, c := issueMCPTestChannel(t, []string{policy.ScopeRead, policy.ScopeExecSession})
+	reg := registry.New()
+	entry, ok := reg.Reserve(c.ChannelID, proto.AgentInfo{TargetID: "prod-a", Mode: proto.ModeFull}, &auditCaller{}, time.Now().Add(time.Hour))
+	if !ok {
+		t.Fatal("reserve")
+	}
+	reg.Activate(c.ChannelID, "prod-a", entry.Generation)
+	var buf bytes.Buffer
+	mux := http.NewServeMux()
+	NewGateway("test", reg, policy.NewAuditLoggerWithWriter(&buf)).RegisterRoutes(mux, hubauth.NewChannelBearerVerifier(store))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	for _, tc := range []struct {
+		tool, args, decision string
+		truncated            bool
+	}{
+		{"exec_command", `{"command":"echo private-marker"}`, "deny", false},
+		{"read_file", `{"path":"/private-marker"}`, "allow", true},
+		{"grep_file", `{"path":"/log","pattern":"private-marker"}`, "deny", false},
+		{"shell_session", `{"action":"run","session_id":"private-marker","command":"echo private-marker"}`, "allow", true},
+	} {
+		buf.Reset()
+		postMCP(t, ts.URL+"/mcp/prod-a", c.Bearer, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tc.tool+`","arguments":`+tc.args+`}}`)
+		var event policy.AuditEntry
+		if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(buf.String(), "private-marker") || event.Truncated != tc.truncated || event.Decision != tc.decision || tc.tool == "shell_session" && (event.ExitCode == nil || *event.ExitCode != 7) {
+			t.Errorf("%s: incorrect audit", tc.tool)
+		}
 	}
 }

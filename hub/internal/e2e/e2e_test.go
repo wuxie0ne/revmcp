@@ -155,11 +155,11 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(tunnelTS.URL, "http") + "/agent/ws"
 	agentCmd := exec.Command(agentCopy,
 		"--hub", wsURL,
-		"--token", credentials.Enrollment,
 		"--target-id", "e2e-node-01",
 		"--mode", "full",
 		"--tag", "env=e2e",
 	)
+	agentCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "REVMCP_ENROLL_TOKEN=" + credentials.Enrollment}
 	if err := agentCmd.Start(); err != nil {
 		t.Fatalf("start agent binary: %v", err)
 	}
@@ -226,6 +226,7 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 						}
 					}
 				}
+				call("exec_command", map[string]any{"command": `test -z "${REVMCP_ENROLL_TOKEN+x}" && echo clean-environment`}, "clean-environment")
 				command := "s=x; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do s=$s$s; done; printf '%s' \"$s\""
 				call("exec_command", map[string]any{"command": command, "max_bytes": 4096},
 					`truncated=\"true\"`, "duration_ms=", "timed_out=false dropped_bytes=4096", "missing fields or time range")
@@ -280,10 +281,10 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 	})
 	status, body = mcpCall(t, ctx, mcpTS.URL+"/mcp/e2e-node-01", credentials.Bearer, map[string]any{
 		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-		"params": map[string]any{"name": "shell_session", "arguments": map[string]any{"action": "run", "session_id": sessionID, "command": `echo "$E2E_TOKEN_VAL"`}},
+		"params": map[string]any{"name": "shell_session", "arguments": map[string]any{"action": "run", "session_id": sessionID, "command": `echo "$E2E_TOKEN_VAL"; test -z "${REVMCP_ENROLL_TOKEN+x}" && echo clean-environment`}},
 	})
-	if status != http.StatusOK || !strings.Contains(body, "persisted123") {
-		t.Fatalf("shell_session did not persist env var: status=%d body=%s", status, body)
+	if status != http.StatusOK || !strings.Contains(body, "persisted123") || !strings.Contains(body, "clean-environment") {
+		t.Fatalf("unexpected shell_session environment: status=%d", status)
 	}
 	_, _ = mcpCall(t, ctx, mcpTS.URL+"/mcp/e2e-node-01", credentials.Bearer, map[string]any{
 		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
