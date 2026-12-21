@@ -16,8 +16,10 @@ import (
 )
 
 type ManagementConfig struct {
-	HubURL           string `yaml:"hub_url"`
-	AdminTokenSHA256 string `yaml:"admin_token_sha256"`
+	Console           bool   `yaml:"console"`
+	AllowInsecureHTTP bool   `yaml:"allow_insecure_http"`
+	HubURL            string `yaml:"hub_url"`
+	AdminTokenSHA256  string `yaml:"admin_token_sha256"`
 }
 
 type ChannelsConfig struct {

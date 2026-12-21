@@ -4,6 +4,10 @@ agent_signing_secret: "${REVMCP_SIGNING_SECRET}"
 audit_log_path: "-"
 
 management:
+  # Embedded /console/ on the management network only. Omit to disable.
+  console: true
+  # Only opt in temporarily on a trusted, isolated network.
+  allow_insecure_http: false
   # Read by the management CLI. Use the Hub's management URL.
   hub_url: "http://127.0.0.1:8443"
   admin_token_sha256: "${REVMCP_ADMIN_TOKEN_SHA256}"

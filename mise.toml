@@ -4,3 +4,4 @@ GOTOOLCHAIN = "local"
 [tools]
 go = "1.25.14"
 golangci-lint = "2.15.0"
+node = "24.22.3"

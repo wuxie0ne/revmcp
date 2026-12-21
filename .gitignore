@@ -6,6 +6,8 @@
 coverage.txt
 
 # Local runtime & secrets
+/config.yaml
+/hub.yaml
 *.local.yaml
 *.local.yml
 audit.jsonl
@@ -20,3 +22,7 @@ revmcp-tokens.json.lock
 .vscode/
 *.swp
 *.swo
+
+# Embedded console
+/web/node_modules/
+/hub/internal/console/dist/

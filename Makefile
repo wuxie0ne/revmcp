@@ -1,4 +1,4 @@
-.PHONY: build-native all build build-agent-linux-amd64 build-agent-linux-arm64 build-hub build-hub-linux-amd64 build-hub-linux-arm64 release test test-e2e vet lint verify-static clean
+.PHONY: web test-web build-native all build build-agent-linux-amd64 build-agent-linux-arm64 build-hub build-hub-linux-amd64 build-hub-linux-arm64 release test test-e2e vet lint verify-static clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -19,11 +19,22 @@ build-agent-linux-amd64 build-agent-linux-arm64: build-agent-linux-%:
 	cd agent && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=$* \
 		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-agent-linux-$* ./cmd/revmcp-agent
 
+web/node_modules/.installed: web/package.json web/package-lock.json mise.toml
+	cd web && mise exec -- npm ci --ignore-scripts --no-audit --no-fund
+	touch $@
+
+web: web/node_modules/.installed
+	cd web && mise exec -- npm run build
+
 build-native: build-hub-linux-$(HOST_ARCH) build-agent-linux-$(HOST_ARCH)
+
+test-web: web build-agent-linux-$(HOST_ARCH)
+	cd hub && mise exec -- go build -ldflags="-X main.version=web-test-hub" -o ../$(BIN_DIR)/hub-web-test ./cmd/revmcp-hub
+	cd web && REVMCP_AGENT_BIN="$(TEST_AGENT)" REVMCP_HUB_BIN="$(CURDIR)/$(BIN_DIR)/hub-web-test" mise exec -- npm test
 
 build-hub: build-hub-linux-amd64 build-hub-linux-arm64
 
-build-hub-linux-amd64 build-hub-linux-arm64: build-hub-linux-%:
+build-hub-linux-amd64 build-hub-linux-arm64: build-hub-linux-%: web
 	@mkdir -p $(BIN_DIR)
 	cd hub && mise exec -- env CGO_ENABLED=0 GOOS=linux GOARCH=$* \
 		go build -trimpath -ldflags="$(LDFLAGS)" -o ../$(BIN_DIR)/revmcp-hub-linux-$* ./cmd/revmcp-hub
@@ -40,7 +51,7 @@ verify-static: build-agent-linux-amd64 build-agent-linux-arm64
 		ls -lh "$$binary"; \
 	done
 
-test: build-agent-linux-$(HOST_ARCH)
+test: web build-agent-linux-$(HOST_ARCH)
 	cd proto && mise exec -- go test -race -v ./...
 	cd agent && mise exec -- go test -race -v ./...
 	cd hub   && REVMCP_AGENT_BIN="$(REVMCP_AGENT_BIN)" mise exec -- go test -race -v ./...
@@ -48,12 +59,12 @@ test: build-agent-linux-$(HOST_ARCH)
 test-e2e: build-agent-linux-$(HOST_ARCH)
 	cd hub && REVMCP_AGENT_BIN="$(REVMCP_AGENT_BIN)" mise exec -- go test -race -count=1 -v ./internal/e2e/...
 
-vet:
+vet: web
 	cd proto && mise exec -- go vet ./...
 	cd agent && mise exec -- go vet ./...
 	cd hub   && mise exec -- go vet ./...
 
-lint:
+lint: web
 	cd proto && mise exec -- golangci-lint run --config ../.golangci.yml ./...
 	cd agent && mise exec -- golangci-lint run --config ../.golangci.yml ./...
 	cd hub   && mise exec -- golangci-lint run --config ../.golangci.yml ./...

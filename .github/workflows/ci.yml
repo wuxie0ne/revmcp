@@ -1,0 +1,34 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          version: '2026.11.7'
+          install: false
+          cache: false
+      - name: Install pinned toolchains
+        run: |
+          mise trust
+          mise trust agent/mise.toml
+          mise trust proto/mise.toml
+          mise install
+          (cd agent && mise install)
+      - name: Verify binaries, protocols and browser flows
+        run: |
+          make web/node_modules/.installed
+          (cd web && mise exec -- node node_modules/playwright-core/cli.js install --only-shell chromium)
+          make test vet lint build verify-static test-e2e test-web

@@ -31,6 +31,9 @@ tokens:
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
+	if cfg.Management.AllowInsecureHTTP {
+		t.Fatal("insecure HTTP must default to disabled")
+	}
 	if cfg.Listen != "127.0.0.1:8443" {
 		t.Fatalf("unexpected listen: %q", cfg.Listen)
 	}
@@ -45,6 +48,8 @@ func TestManagedChannelPolicyAndManagementURL(t *testing.T) {
 	raw := []byte(`
 agent_signing_secret: "agent-key-for-test-config"
 management:
+  console: true
+  allow_insecure_http: true
   hub_url: "${TEST_REVMCP_MANAGEMENT_URL}"
   admin_token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 tokens:
@@ -65,6 +70,9 @@ tokens:
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !cfg.Management.Console || !cfg.Management.AllowInsecureHTTP {
+		t.Fatal("console HTTP opt-in not loaded")
 	}
 	resolved, err := cfg.Tokens.Resolve("fleet", IssuePolicy{Target: "node-1", MCPTTL: time.Hour})
 	if err != nil || resolved.Target != "node-1" || resolved.Mode != "restricted" ||

@@ -21,6 +21,7 @@ import (
 	hubauth "github.com/revmcp/revmcp/hub/internal/auth"
 	"github.com/revmcp/revmcp/hub/internal/channel"
 	"github.com/revmcp/revmcp/hub/internal/config"
+	"github.com/revmcp/revmcp/hub/internal/console"
 	"github.com/revmcp/revmcp/hub/internal/mcpserver"
 	"github.com/revmcp/revmcp/hub/internal/policy"
 	"github.com/revmcp/revmcp/hub/internal/registry"
@@ -145,7 +146,14 @@ func runServe(args []string) error {
 	splitTunnel := cfg.TunnelListen != "" && cfg.TunnelListen != cfg.Listen
 
 	mainMux := http.NewServeMux()
-	mcpGW.RegisterRoutes(mainMux, hubauth.NewChannelBearerVerifier(store))
+	bearerVerifier := hubauth.NewChannelBearerVerifier(store)
+	mcpGW.RegisterRoutes(mainMux, bearerVerifier)
+	if cfg.Management.Console {
+		if cfg.Management.AllowInsecureHTTP {
+			logger.Warn("console login over plaintext HTTP enabled; restrict access to trusted networks")
+		}
+		console.Register(mainMux, version, cfg.Tokens, store, reg, adminVerifier, bearerVerifier, cfg.Management.AllowInsecureHTTP)
+	}
 	adminHandler.RegisterRoutes(mainMux, adminVerifier, cfg.Tokens)
 	mainMux.HandleFunc("/healthz", healthHandler)
 	if !splitTunnel {

@@ -67,6 +67,9 @@ package() {
     install -m 0644 deploy/nginx.example.conf "$package_dir/deploy/"
     install -D -m 0644 -t "$package_dir/docs" docs/{operations,tools,design}.md
     install -D -m 0644 docs/releases/v0.2.1.md "$package_dir/docs/releases/v0.2.1.md"
+    for pkg in vue @vue/{runtime-core,runtime-dom,reactivity,shared} @lucide/vue @noble/hashes; do
+      install -D -m 0644 "web/node_modules/$pkg/LICENSE" "$package_dir/third-party-licenses/web/$pkg/LICENSE"
+    done
   fi
   # Keep bundled manuals usable offline. Link other README references to
   # the matching release source instead of absent files in the archive.
