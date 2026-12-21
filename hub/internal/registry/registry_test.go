@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,5 +52,49 @@ func TestRegistryReservationAndStaleUnregister(t *testing.T) {
 	}
 	if !reg.UnregisterIn("channel-a", info.TargetID, next.Generation) {
 		t.Fatal("active unregister failed")
+	}
+}
+
+func TestByChannelSnapshot(t *testing.T) {
+	r := New()
+	for _, pair := range [][2]string{{"a", "z"}, {"b", "a"}, {"a", "pending"}, {"a", "a"}} {
+		c, id := pair[0], pair[1]
+		e, ok := r.Reserve(c, proto.AgentInfo{TargetID: id}, nil, time.Now().Add(-time.Minute))
+		if !ok {
+			t.Fatal("reserve failed")
+		}
+		if id != "pending" {
+			r.Activate(c, id, e.Generation)
+		}
+	}
+	snapshot := r.ByChannel()
+	r.Detach("a")
+	if len(snapshot) != 2 || !slices.Equal(TargetIDs(snapshot["a"]), []string{"a", "z"}) ||
+		!slices.Equal(TargetIDs(snapshot["b"]), []string{"a"}) {
+		t.Fatal("snapshot must retain connected targets after enrollment expiry, sorted by channel and target, excluding pending reservations")
+	}
+}
+
+func BenchmarkByChannel(b *testing.B) {
+	r := New()
+	channels := make([]string, 500)
+	for i := range channels {
+		channels[i] = fmt.Sprintf("c%d", i)
+		for j := range 10 {
+			id := fmt.Sprintf("host%d", j)
+			entry, _ := r.Reserve(channels[i], proto.AgentInfo{TargetID: id}, nil, time.Time{})
+			r.Activate(channels[i], id, entry.Generation)
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		snapshot := r.ByChannel()
+		total := 0
+		for _, channel := range channels {
+			total += len(snapshot[channel])
+		}
+		if total != 5000 {
+			b.Fatalf("got %d targets", total)
+		}
 	}
 }

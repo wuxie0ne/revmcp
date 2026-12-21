@@ -58,13 +58,12 @@ func TestPersistentCredentialLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	connected := func(string) []string { return []string{"node-1"} }
-	list, err := store.List("work", false, connected)
-	if err != nil || len(list) != 1 || list[0].Enrollment != "" || list[0].Bearer != "" {
+	list := store.List()
+	if len(list) != 1 || list[0].Enrollment != "" || list[0].Bearer != "" {
 		t.Fatal("metadata listing exposed credential values")
 	}
-	list, err = store.List("work", true, connected)
-	if err != nil || len(list) != 1 || list[0].Enrollment != issued.Enrollment || list[0].Bearer != issued.Bearer {
+	detail, err := store.Get("work", true, "")
+	if err != nil || detail.Enrollment != issued.Enrollment || detail.Bearer != issued.Bearer {
 		t.Fatal("reveal did not return the original values after reopening state")
 	}
 	rotated, err := store.Change("work", MCP, true)
@@ -85,8 +84,8 @@ func TestPersistentCredentialLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(issued.Enrollment, Agent, false)
-	list, err = store.List("work", true, connected)
-	if err != nil || len(list) != 1 || list[0].Enrollment != "" || list[0].Bearer != rotated.Bearer {
+	detail, err = store.Get("work", true, "")
+	if err != nil || detail.Enrollment != "" || detail.Bearer != rotated.Bearer {
 		t.Fatal("a revoked credential was revealed after restart")
 	}
 	oldID, _ := store.ID("work")
@@ -109,9 +108,9 @@ func TestPersistentCredentialLifecycle(t *testing.T) {
 	check(recreated.Bearer, MCP, true)
 	store.now = func() time.Time { return recreated.MCPExpires.Add(time.Second) }
 	check(recreated.Bearer, MCP, false)
-	list, err = store.List("work", true, connected)
-	if err != nil || list[0].Bearer != "" || len(list[0].Targets) != 1 {
-		t.Fatal("expiry must hide values without hiding connected targets")
+	detail, err = store.Get("work", true, MCP)
+	if err != nil || detail.Bearer != "" || detail.MCPActive {
+		t.Fatal("expiry must hide credentials")
 	}
 }
 
@@ -238,8 +237,8 @@ func TestSigningKeyChangeCannotReviveCredential(t *testing.T) {
 		t.Fatal("unexpected key change was accepted")
 	}
 	store = open(replacementKey, true)
-	credentials, err := store.List("one", true, func(string) []string { return nil })
-	if err != nil || len(credentials) != 1 || credentials[0].Bearer != "" || credentials[0].Enrollment != first.Enrollment {
+	credentials, err := store.Get("one", true, "")
+	if err != nil || credentials.Bearer != "" || credentials.Enrollment != first.Enrollment {
 		t.Fatal("key change revealed an affected credential or changed the unaffected enrollment token")
 	}
 	if err := store.Close(); err != nil {

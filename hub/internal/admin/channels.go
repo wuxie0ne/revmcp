@@ -46,51 +46,36 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, verifier sdkauth.TokenVerif
 		}
 		h.channelResponse(w, r, "issue", issue.Name, detail.ChannelID, "", http.StatusCreated, detail, err)
 	})
-	add("GET /admin/channels", func(w http.ResponseWriter, r *http.Request) {
-		h.listChannels(w, r, "", false)
+	add("GET /admin/channels", func(w http.ResponseWriter, _ *http.Request) {
+		details := h.channels.List()
+		connections := h.registry.ByChannel()
+		for i := range details {
+			details[i].Targets = registry.TargetIDs(connections[details[i].ChannelID])
+		}
+		writeJSON(w, http.StatusOK, details)
 	})
-	add("GET /admin/channels/{channel}", func(w http.ResponseWriter, r *http.Request) {
-		h.listChannels(w, r, r.PathValue("channel"), false)
-	})
-	add("POST /admin/channels/{channel}/reveal", func(w http.ResponseWriter, r *http.Request) {
-		h.listChannels(w, r, r.PathValue("channel"), true)
-	})
+	add("GET /admin/channels/{channel}", h.getChannel(false, ""))
+	add("POST /admin/channels/{channel}/reveal", h.getChannel(true, ""))
+	add("POST /admin/channels/{channel}/reveal/mcp", h.getChannel(true, channel.MCP))
 	add("POST /admin/channels/{channel}/{operation}/{kind}", h.changeCredential)
 	add("DELETE /admin/channels/{channel}", h.deleteChannel)
 	add("POST /admin/channels/{channel}/targets/{target_id}/shutdown", h.kickChannelTarget)
 	add("POST /admin/targets/expired/shutdown", h.kickExpiredTargets)
 }
 
-func (h *Handler) listChannels(w http.ResponseWriter, r *http.Request, name string, reveal bool) {
-	details, err := h.channels.List(name, reveal, func(id string) []string {
-		entries := h.registry.ListIn(id, "", "")
-		names := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			names = append(names, entry.Info.TargetID)
-		}
-		return names
-	})
-	if reveal {
-		var detail channel.Detail
+func (h *Handler) getChannel(reveal bool, kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("channel")
+		detail, err := h.channels.Get(name, reveal, kind)
 		if err == nil {
-			detail = details[0]
+			detail.Targets = registry.TargetIDs(h.registry.ListIn(detail.ChannelID, "", ""))
 		}
-		h.channelResponse(w, r, "reveal", name, detail.ChannelID, "", http.StatusOK, detail, err)
-		return
-	}
-	if name != "" {
-		var detail channel.Detail
-		if err == nil {
-			detail = details[0]
+		operation := "get"
+		if reveal {
+			operation = "reveal"
 		}
-		h.channelResponse(w, r, "get", name, detail.ChannelID, "", http.StatusOK, detail, err)
-		return
+		h.channelResponse(w, r, operation, name, detail.ChannelID, kind, http.StatusOK, detail, err)
 	}
-	if err != nil {
-		writeChannelError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, details)
 }
 
 func (h *Handler) changeCredential(w http.ResponseWriter, r *http.Request) {

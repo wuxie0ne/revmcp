@@ -3,7 +3,9 @@ package registry
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,7 +101,6 @@ func (r *Registry) GetIn(channelID, targetID string) (*Entry, bool) {
 
 func (r *Registry) ListIn(channelID, tagKey, tagVal string) []*Entry {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
 	out := make([]*Entry, 0)
 	for k, entry := range r.entries {
 		if k.channelID != channelID || entry.pending {
@@ -113,10 +114,38 @@ func (r *Registry) ListIn(channelID, tagKey, tagVal string) []*Entry {
 		}
 		out = append(out, entry)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Info.TargetID < out[j].Info.TargetID
-	})
+	r.mu.RUnlock()
+	slices.SortFunc(out, compareTarget)
 	return out
+}
+
+func compareTarget(a, b *Entry) int {
+	return strings.Compare(a.Info.TargetID, b.Info.TargetID)
+}
+
+// ByChannel takes one snapshot for administrator listings. Scoped callers
+// continue to use ListIn, which always requires a channel ID.
+func (r *Registry) ByChannel() map[string][]*Entry {
+	out := make(map[string][]*Entry)
+	r.mu.RLock()
+	for k, entry := range r.entries {
+		if !entry.pending {
+			out[k.channelID] = append(out[k.channelID], entry)
+		}
+	}
+	r.mu.RUnlock()
+	for _, entries := range out {
+		slices.SortFunc(entries, compareTarget)
+	}
+	return out
+}
+
+func TargetIDs(entries []*Entry) []string {
+	ids := make([]string, len(entries))
+	for i, entry := range entries {
+		ids[i] = entry.Info.TargetID
+	}
+	return ids
 }
 
 // ExpiredEnrollments snapshots live connections admitted with credentials that have expired.

@@ -100,6 +100,12 @@ func TestManagedChannelLifecycle(t *testing.T) {
 	api(http.MethodPost, "/admin/channels/a/reveal", a.Bearer, nil, http.StatusUnauthorized, nil)
 	api(http.MethodGet, "/admin/channels", otherAdmin, nil, http.StatusUnauthorized, nil)
 	api(http.MethodPost, "/admin/channels/a/reveal", otherAdmin, nil, http.StatusUnauthorized, nil)
+	api(http.MethodPost, "/admin/channels/a/reveal/mcp", a.Bearer, nil, http.StatusUnauthorized, nil)
+	var access channel.Detail
+	adminAPI(http.MethodPost, "/a/reveal/mcp", nil, http.StatusOK, &access)
+	if access.Bearer != a.Bearer || access.Enrollment != "" {
+		t.Fatal("channel switch must only reveal the MCP credential")
+	}
 	var revealed channel.Detail
 	adminAPI(http.MethodPost, "/a/reveal", nil, http.StatusOK, &revealed)
 	if revealed.Enrollment != a.Enrollment || revealed.Bearer != a.Bearer {

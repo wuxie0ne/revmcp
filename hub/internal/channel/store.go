@@ -432,22 +432,27 @@ func (s *Store) lookup(name string) (Record, bool) {
 	return record, ok
 }
 
-func (s *Store) List(name string, reveal bool, connected func(string) []string) ([]Detail, error) {
+// List returns channel metadata only. Secrets can be requested for one
+// named channel at a time.
+func (s *Store) List() []Detail {
+	s.mu.RLock()
+	items := make([]Detail, 0, len(s.data.Records))
+	for _, record := range s.data.Records {
+		items = append(items, s.detail(record, false, ""))
+	}
+	s.mu.RUnlock()
+	slices.SortFunc(items, func(a, b Detail) int { return strings.Compare(a.Name, b.Name) })
+	return items
+}
+
+func (s *Store) Get(name string, reveal bool, kind string) (Detail, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, exists := s.data.Records[name]; name != "" && !exists {
-		return nil, ErrNotFound
+	record, ok := s.data.Records[name]
+	if !ok {
+		return Detail{}, ErrNotFound
 	}
-	items := make([]Detail, 0)
-	for _, record := range s.data.Records {
-		if name == "" || record.Name == name {
-			info := s.detail(record, reveal, "")
-			info.Targets = connected(record.ID)
-			items = append(items, info)
-		}
-	}
-	slices.SortFunc(items, func(a, b Detail) int { return strings.Compare(a.Name, b.Name) })
-	return items, nil
+	return s.detail(record, reveal, kind), nil
 }
 
 func (s *Store) detail(record Record, reveal bool, kind string) Detail {
