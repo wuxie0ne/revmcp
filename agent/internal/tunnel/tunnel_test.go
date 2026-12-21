@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,9 +29,10 @@ func acceptMockHubSession(t *testing.T, w http.ResponseWriter, r *http.Request) 
 		t.Errorf("websocket.Accept failed: %v", err)
 		return nil, nil, nil
 	}
-	wsConn.SetReadLimit(wsReadLimitBytes)
 	connCtx, connCancel := context.WithCancel(context.Background())
 	netConn := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
+	// NetConn disables the WebSocket message limit. Restore it before any reads.
+	wsConn.SetReadLimit(wsReadLimitBytes)
 
 	yCfg := yamux.DefaultConfig()
 	yCfg.LogOutput = io.Discard
@@ -50,7 +54,7 @@ func acceptMockHubSession(t *testing.T, w http.ResponseWriter, r *http.Request) 
 	if err := proto.ReadFrame(regStream, &regReq); err != nil {
 		t.Errorf("ReadFrame(register) failed: %v", err)
 	}
-	raw, _ := json.Marshal(proto.RegisterResponse{Accepted: true, HubVersion: "test"})
+	raw, _ := json.Marshal(proto.RegisterResponse{Accepted: true, HubVersion: "test", Protocol: proto.SupportedVersions(), Selected: proto.ProtocolVersion})
 	_ = proto.WriteFrame(regStream, proto.Response{ID: regReq.ID, Result: raw})
 	_ = regStream.Close()
 
@@ -199,5 +203,113 @@ func TestClientCustomCACertWSS(t *testing.T) {
 	case <-connected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out connecting over WSS with custom --ca-cert")
+	}
+}
+
+// Reuse one parent context as Run does across reconnects. Successful sessions
+// must release their cancellation watchers before that parent is cancelled.
+func TestReconnectReleasesWatchers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, _, closeSession := acceptMockHubSession(t, w, r)
+		if s == nil {
+			return
+		}
+		defer closeSession()
+		stream, err := s.OpenStream()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = stream.Close() }()
+		if err := proto.WriteFrame(stream, proto.Request{ID: "ping", Method: proto.MethodAgentPing}); err != nil {
+			t.Error(err)
+			return
+		}
+		var reply proto.Response
+		if err := proto.ReadFrame(stream, &reply); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	client, err := NewClient(Config{
+		HubURL: "ws" + strings.TrimPrefix(srv.URL, "http"), Token: "demo",
+		AgentInfo: proto.AgentInfo{TargetID: "test", Mode: proto.ModeReadOnly},
+		Handler:   func(context.Context, proto.Request) (any, *proto.RPCError) { return proto.PingResult{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	baseline := runtime.NumGoroutine()
+	for i := 0; i < 12; i++ {
+		if ok, err := client.connectAndServe(ctx); !ok {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > baseline+4 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := runtime.NumGoroutine(); got > baseline+4 {
+		t.Fatalf("goroutines after reconnect: %d, before: %d", got, baseline)
+	}
+}
+
+func TestAgentValidatesHubProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol proto.VersionRange
+		selected int
+		ok       bool
+	}{
+		{"legacy", proto.VersionRange{}, 0, false},
+		{"future-overlap", proto.VersionRange{Min: 2, Max: 4}, 2, true},
+		{"future-only", proto.VersionRange{Min: 3, Max: 4}, 3, false},
+		{"outside-offer", proto.VersionRange{Min: 2, Max: 4}, 4, false},
+		{"missing-selection", proto.SupportedVersions(), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			client, err := yamux.Client(a, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			server, err := yamux.Server(b, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = server.Close() }()
+			done := make(chan error, 1)
+			go func() {
+				st, err := server.AcceptStream()
+				if err != nil {
+					done <- err
+					return
+				}
+				defer func() { _ = st.Close() }()
+				var request proto.Request
+				if err := proto.ReadFrame(st, &request); err != nil {
+					done <- err
+					return
+				}
+				var params proto.RegisterRequest
+				if err := json.Unmarshal(request.Params, &params); err != nil || params.Protocol != proto.SupportedVersions() {
+					done <- errors.New("invalid offer")
+					return
+				}
+				result, _ := json.Marshal(proto.RegisterResponse{HubVersion: "v9.0.0", Accepted: true, Protocol: tc.protocol, Selected: tc.selected})
+				done <- proto.WriteFrame(st, proto.Response{ID: request.ID, Result: result})
+			}()
+			c := &Client{}
+			v, err := c.register(client)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if (err == nil) != tc.ok || tc.ok && v != tc.selected {
+				t.Fatalf("selection %d: %v", v, err)
+			}
+		})
 	}
 }

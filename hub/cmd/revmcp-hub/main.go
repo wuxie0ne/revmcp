@@ -25,6 +25,7 @@ import (
 	"github.com/revmcp/revmcp/hub/internal/policy"
 	"github.com/revmcp/revmcp/hub/internal/registry"
 	"github.com/revmcp/revmcp/hub/internal/tunnel"
+	"github.com/revmcp/revmcp/proto"
 )
 
 var version = "dev"
@@ -62,7 +63,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "--version", "-version", "version":
-		_, _ = fmt.Fprintf(os.Stdout, "revmcp-hub %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		_, _ = fmt.Fprintf(os.Stdout, "revmcp-hub %s (%s/%s) rpc=%d..%d file=%d\n", version, runtime.GOOS, runtime.GOARCH, proto.MinProtocolVersion, proto.ProtocolVersion, proto.FileTransferVersion)
 	default:
 		printUsage()
 		os.Exit(2)

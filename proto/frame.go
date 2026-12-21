@@ -9,9 +9,6 @@ import (
 )
 
 const (
-	// ProtocolVersion is the southbound RPC protocol version exchanged during registration.
-	ProtocolVersion = 1
-
 	// MaxFrameSize caps a single wire frame payload to 2 MiB to prevent unbounded memory allocation.
 	MaxFrameSize = 2 * 1024 * 1024
 

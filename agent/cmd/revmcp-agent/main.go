@@ -83,7 +83,7 @@ func main() {
 	flag.Parse()
 
 	if showVersion {
-		_, _ = fmt.Fprintf(os.Stdout, "revmcp-agent %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		_, _ = fmt.Fprintf(os.Stdout, "revmcp-agent %s (%s/%s) rpc=%d..%d file=%d\n", version, runtime.GOOS, runtime.GOARCH, proto.MinProtocolVersion, proto.ProtocolVersion, proto.FileTransferVersion)
 		return
 	}
 

@@ -73,12 +73,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Critical rule: raise ReadLimit from default 32KB to 4MB before wrapping in NetConn.
-	wsConn.SetReadLimit(wsReadLimitBytes)
-
 	// Critical rule: NEVER pass http.Request.Context() into websocket.NetConn.
 	connCtx, connCancel := context.WithCancel(context.Background())
 	netConn := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
+	// NetConn disables the WebSocket message limit. Restore it before any reads.
+	wsConn.SetReadLimit(wsReadLimitBytes)
 
 	yCfg := yamux.DefaultConfig()
 	yCfg.EnableKeepAlive = true
@@ -107,6 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"target_id", agentInfo.TargetID,
 		"mode", agentInfo.Mode,
 		"arch", agentInfo.Arch,
+		"protocol", agentInfo.NegotiatedProtocol,
 		"in_container", agentInfo.InContainer,
 	)
 
@@ -158,16 +158,19 @@ func (s *Server) handleRegister(session *yamux.Session, caller *sessionCaller, t
 	if err := json.Unmarshal(req.Params, &regReq); err != nil {
 		return nil, "", fmt.Errorf("unmarshal register params: %w", err)
 	}
-	if regReq.ProtoVersion != proto.ProtocolVersion {
+	selected, err := proto.SupportedVersions().Negotiate(regReq.Protocol)
+	if err != nil {
 		_ = proto.WriteFrame(stream, proto.Response{
 			ID:    req.ID,
-			Error: &proto.RPCError{Code: proto.ErrCodeUnsupported, Message: "unsupported protocol version"},
+			Error: &proto.RPCError{Code: proto.ErrCodeUnsupported, Message: err.Error()},
 		})
-		return nil, "", fmt.Errorf("unsupported proto_version %d", regReq.ProtoVersion)
+		s.auditRegistration("", "", "deny", err.Error(), 0)
+		return nil, "", err
 	}
 
+	regReq.Agent.NegotiatedProtocol = selected
 	reply := func() error {
-		result, err := json.Marshal(proto.RegisterResponse{Accepted: true, HubVersion: s.hubVersion})
+		result, err := json.Marshal(proto.RegisterResponse{Accepted: true, HubVersion: s.hubVersion, Protocol: proto.SupportedVersions(), Selected: selected})
 		if err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -36,10 +37,11 @@ func dialTestAgent(t *testing.T, wsURL, token string, info proto.AgentInfo, hand
 	if err != nil {
 		t.Fatalf("dial failed: %v", err)
 	}
-	wsConn.SetReadLimit(wsReadLimitBytes)
 
 	connCtx, connCancel := context.WithCancel(context.Background())
 	netConn := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
+	// NetConn disables the WebSocket message limit. Restore it before any reads.
+	wsConn.SetReadLimit(wsReadLimitBytes)
 	yCfg := yamux.DefaultConfig()
 	yCfg.LogOutput = io.Discard
 	sess, err := yamux.Client(netConn, yCfg)
@@ -54,8 +56,8 @@ func dialTestAgent(t *testing.T, wsURL, token string, info proto.AgentInfo, hand
 		t.Fatalf("OpenStream register failed: %v", err)
 	}
 	rawParams, _ := json.Marshal(proto.RegisterRequest{
-		ProtoVersion: proto.ProtocolVersion,
-		Agent:        info,
+		Protocol: proto.VersionRange{Min: proto.MinProtocolVersion, Max: proto.ProtocolVersion + 1},
+		Agent:    info,
 	})
 	if err := proto.WriteFrame(st, proto.Request{ID: "reg", Method: proto.MethodAgentRegister, Params: rawParams}); err != nil {
 		t.Fatalf("WriteFrame register failed: %v", err)
@@ -71,6 +73,10 @@ func dialTestAgent(t *testing.T, wsURL, token string, info proto.AgentInfo, hand
 		t.Fatalf("register rejected: %v", regResp.Error)
 	}
 
+	var accepted proto.RegisterResponse
+	if err := json.Unmarshal(regResp.Result, &accepted); err != nil || !accepted.Accepted || accepted.Selected != proto.ProtocolVersion {
+		t.Fatalf("registration negotiation: %+v %v", accepted, err)
+	}
 	go func() {
 		for {
 			s, err := sess.AcceptStream()
@@ -206,6 +212,9 @@ func TestHubTunnelRoundTripTraceAndCancel(t *testing.T) {
 		t.Fatal("prod-01 did not register in time")
 	}
 
+	if entry.Info.NegotiatedProtocol != proto.ProtocolVersion {
+		t.Fatal("registry missing negotiated protocol")
+	}
 	var sysRes proto.SysInfoResult
 	callCtx := policy.WithTraceID(context.Background(), "trace-xyz-999")
 	if err := entry.Caller.Call(callCtx, proto.MethodSysInfo, nil, &sysRes); err != nil {
@@ -241,5 +250,58 @@ func TestHubTunnelRoundTripTraceAndCancel(t *testing.T) {
 	}
 	if err == nil || (respRevoked == nil || respRevoked.StatusCode != http.StatusUnauthorized) {
 		t.Fatalf("expected 401 for revoked token, err=%v resp=%v", err, respRevoked)
+	}
+}
+
+func TestUnsupportedProtocolCannotReserveTarget(t *testing.T) {
+	store, err := channel.Open(filepath.Join(t.TempDir(), "state"), "agent-secret-for-test", "mcp-secret-for-test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	creds, err := store.Issue("lab", channel.Policy{Target: "node", Mode: proto.ModeReadOnly, AgentTTL: time.Hour, MCPTTL: time.Hour, MCPScopes: []string{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New()
+	server := NewServer(store, reg, nil, "new-hub", 8, nil)
+	for _, offer := range []string{`"proto_version":1`, `"protocol":{"min":1,"max":1}`, `"protocol":{"min":4,"max":2}`, `"protocol":{"min":3,"max":5}`} {
+		t.Run(offer, func(t *testing.T) {
+			a, b := net.Pipe()
+			client, err := yamux.Client(a, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			sess, err := yamux.Server(b, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = sess.Close() }()
+			done := make(chan error, 1)
+			go func() { _, _, err := server.handleRegister(sess, &sessionCaller{}, creds.Enrollment); done <- err }()
+			st, err := client.OpenStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			_ = st.SetDeadline(time.Now().Add(3 * time.Second))
+			params := json.RawMessage(`{"agent":{"target_id":"node","mode":"readonly"},` + offer + `}`)
+			if err := proto.WriteFrame(st, proto.Request{ID: "reg", Method: proto.MethodAgentRegister, Params: params}); err != nil {
+				t.Fatal(err)
+			}
+			var response proto.Response
+			if err := proto.ReadFrame(st, &response); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err == nil || response.Error == nil || response.Error.Code != proto.ErrCodeUnsupported {
+				t.Fatalf("expected unsupported, got %+v %v", response, err)
+			}
+			e, ok := reg.Reserve(creds.ChannelID, proto.AgentInfo{TargetID: "node"}, nil, time.Now())
+			if !ok {
+				t.Fatal("incompatible connection reserved a name")
+			}
+			reg.UnregisterIn(creds.ChannelID, "node", e.Generation)
+		})
 	}
 }

@@ -352,3 +352,26 @@ func TestAuditTracksResultsAndOmitsSensitiveInput(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownFileProtocolDegradesOnlyTransfer(t *testing.T) {
+	store, c := issueMCPTestChannel(t, []string{policy.ScopeRead})
+	reg := registry.New()
+	addTestTarget(t, reg, c.ChannelID, proto.AgentInfo{
+		TargetID: "prod-next", Mode: proto.ModeReadOnly, NegotiatedProtocol: proto.ProtocolVersion,
+		Version: "future", FileTransferVersion: proto.FileTransferVersion + 1,
+	})
+	mux := http.NewServeMux()
+	NewGateway("test", reg, nil).RegisterRoutes(mux, hubauth.NewChannelBearerVerifier(store))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	for _, tc := range []struct{ endpoint, name, args, want string }{
+		{"/mcp", "list_targets", `{}`, `"file_transfer":false`},
+		{"/mcp/prod-next", "file", `{"action":"download","path":"/test"}`, "needs an Agent with file transfer protocol"},
+		{"/mcp/prod-next", "get_system_info", `{}`, "remote_output"},
+	} {
+		status, body := postMCP(t, ts.URL+tc.endpoint, c.Bearer, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tc.name+`","arguments":`+tc.args+`}}`)
+		if status != 200 || !strings.Contains(body, tc.want) {
+			t.Errorf("unexpected %s response %d: %.400s", tc.name, status, body)
+		}
+	}
+}

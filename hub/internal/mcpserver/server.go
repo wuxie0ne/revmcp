@@ -79,8 +79,9 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux, verifier sdkauth.TokenVerif
 	authMW := sdkauth.RequireBearerToken(verifier, nil)
 
 	opts := &mcp.StreamableHTTPOptions{
-		Stateless:    true,
-		JSONResponse: true,
+		Stateless:                    true,
+		PropagateRequestCancellation: true,
+		JSONResponse:                 true,
 		// A 10 MB upload expands to about 13.4 MB in Base64.
 		MaxRequestBodyBytes: 14 * 1024 * 1024,
 	}
@@ -134,6 +135,8 @@ type TargetSummary struct {
 	Mode         proto.Mode        `json:"mode"`
 	Tags         map[string]string `json:"tags,omitempty"`
 	UptimeSec    int64             `json:"online_seconds"`
+	Version      string            `json:"version"`
+	Protocol     int               `json:"protocol"`
 	FileTransfer bool              `json:"file_transfer"`
 }
 
@@ -382,6 +385,8 @@ func (g *Gateway) handleListTargets(_ context.Context, req *mcp.CallToolRequest,
 			Mode:         e.Info.Mode,
 			Tags:         e.Info.Tags,
 			UptimeSec:    int64(time.Since(e.ConnectedAt).Seconds()),
+			Version:      e.Info.Version,
+			Protocol:     e.Info.NegotiatedProtocol,
 			FileTransfer: e.Info.FileTransferVersion == proto.FileTransferVersion,
 		})
 	}

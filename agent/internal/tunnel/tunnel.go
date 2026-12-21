@@ -164,14 +164,13 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("tunnel: websocket dial: %w", err)
 	}
 
-	// Critical rule: raise ReadLimit from default 32KB to 4MB before wrapping in NetConn.
-	wsConn.SetReadLimit(wsReadLimitBytes)
-
 	// Critical rule: use a dedicated connection lifecycle context, never a request context.
-	connCtx, connCancel := context.WithCancel(context.Background())
+	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
 
 	netConn := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
+	// NetConn disables the WebSocket message limit. Restore it before any reads.
+	wsConn.SetReadLimit(wsReadLimitBytes)
 	defer func() {
 		_ = netConn.Close()
 		_ = wsConn.Close(websocket.StatusNormalClosure, "shutdown")
@@ -189,17 +188,11 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = session.Close() }()
 
-	if err := c.register(session); err != nil {
+	selected, err := c.register(session)
+	if err != nil {
 		return false, fmt.Errorf("tunnel: register: %w", err)
 	}
-	c.cfg.Logger.Info("agent registered with hub", "target_id", c.cfg.AgentInfo.TargetID, "mode", c.cfg.AgentInfo.Mode)
-
-	// Close session when parent context is cancelled.
-	go func() {
-		<-ctx.Done()
-		_ = session.Close()
-		connCancel()
-	}()
+	c.cfg.Logger.Info("agent registered with hub", "protocol", selected, "target_id", c.cfg.AgentInfo.TargetID, "mode", c.cfg.AgentInfo.Mode)
 
 	for {
 		stream, err := session.AcceptStream()
@@ -209,25 +202,25 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 			}
 			return true, fmt.Errorf("tunnel: accept stream: %w", err)
 		}
-		go c.handleStream(ctx, stream)
+		go c.handleStream(connCtx, stream)
 	}
 }
 
-func (c *Client) register(session *yamux.Session) error {
+func (c *Client) register(session *yamux.Session) (int, error) {
 	stream, err := session.OpenStream()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = stream.Close() }()
 
 	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
 
 	params, err := json.Marshal(proto.RegisterRequest{
-		ProtoVersion: proto.ProtocolVersion,
-		Agent:        c.cfg.AgentInfo,
+		Protocol: proto.SupportedVersions(),
+		Agent:    c.cfg.AgentInfo,
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	req := proto.Request{
@@ -236,25 +229,31 @@ func (c *Client) register(session *yamux.Session) error {
 		Params: params,
 	}
 	if err := proto.WriteFrame(stream, req); err != nil {
-		return err
+		return 0, err
 	}
 
 	var resp proto.Response
 	if err := proto.ReadFrame(stream, &resp); err != nil {
-		return err
+		return 0, err
+	}
+	if resp.ID != req.ID {
+		return 0, errors.New("registration response ID mismatch")
 	}
 	if resp.Error != nil {
-		return resp.Error
+		return 0, resp.Error
 	}
 
 	var regResp proto.RegisterResponse
 	if err := json.Unmarshal(resp.Result, &regResp); err != nil {
-		return err
+		return 0, err
 	}
 	if !regResp.Accepted {
-		return fmt.Errorf("registration rejected: %s", regResp.Message)
+		return 0, fmt.Errorf("registration rejected: %s", regResp.Message)
 	}
-	return nil
+	if err := regResp.CheckSelection(proto.SupportedVersions()); err != nil {
+		return 0, err
+	}
+	return regResp.Selected, nil
 }
 
 func (c *Client) handleStream(parentCtx context.Context, stream *yamux.Stream) {

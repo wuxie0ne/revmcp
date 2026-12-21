@@ -108,6 +108,7 @@ func (e *RPCError) Error() string {
 
 // AgentInfo describes a connected target host or container.
 type AgentInfo struct {
+	NegotiatedProtocol  int               `json:"-"` // Populated only by the Hub.
 	TargetID            string            `json:"target_id"`
 	Hostname            string            `json:"hostname"`
 	OS                  string            `json:"os"`
@@ -123,15 +124,17 @@ type AgentInfo struct {
 
 // RegisterRequest is sent on the initial agent->hub stream after WebSocket upgrade.
 type RegisterRequest struct {
-	ProtoVersion int       `json:"proto_version"`
-	Agent        AgentInfo `json:"agent"`
+	Protocol VersionRange `json:"protocol"`
+	Agent    AgentInfo    `json:"agent"`
 }
 
 // RegisterResponse acknowledges registration on the initial stream.
 type RegisterResponse struct {
-	Accepted   bool   `json:"accepted"`
-	HubVersion string `json:"hub_version,omitempty"`
-	Message    string `json:"message,omitempty"`
+	Protocol   VersionRange `json:"protocol"`
+	Selected   int          `json:"selected"`
+	Accepted   bool         `json:"accepted"`
+	HubVersion string       `json:"hub_version,omitempty"`
+	Message    string       `json:"message,omitempty"`
 }
 
 // PingResult is returned by agent.ping.
