@@ -62,6 +62,7 @@ type Record struct {
 
 // Detail contains administrator-facing metadata and explicitly requested tokens.
 type Detail struct {
+	MCPRevision  string     `json:"mcp_revision"`
 	ChannelID    string     `json:"-"`
 	Name         string     `json:"channel"`
 	Target       string     `json:"target_rule"`
@@ -87,9 +88,10 @@ type claims struct {
 }
 
 type state struct {
-	KeyIDs  map[string]string `json:"signing_key_ids,omitempty"`
-	Version int               `json:"version"`
-	Records map[string]Record `json:"channels"`
+	SuperDigest string            `json:"super_mcp_sha256,omitempty"`
+	KeyIDs      map[string]string `json:"signing_key_ids,omitempty"`
+	Version     int               `json:"version"`
+	Records     map[string]Record `json:"channels"`
 }
 
 // Store owns one local state file. Its process lock excludes a second Hub
@@ -103,6 +105,7 @@ type Store struct {
 	mu     sync.RWMutex
 	data   state
 	byID   map[string]string
+	grant  ExecutionGrant
 }
 
 func Open(statePath, agentSecret, mcpSecret string, acceptKeyChange bool) (*Store, error) {
@@ -149,6 +152,11 @@ func (s *Store) load(acceptKeyChange bool) error {
 	}
 	if err := json.Unmarshal(data, &s.data); err != nil {
 		return fmt.Errorf("decode channel state: %w", err)
+	}
+	if digest := s.data.SuperDigest; digest != "" {
+		if raw, err := hex.DecodeString(digest); err != nil || len(raw) != sha256.Size {
+			return errors.New("invalid super MCP digest")
+		}
 	}
 	if s.data.Version != 1 || s.data.Records == nil {
 		return errors.New("unsupported channel state format")
@@ -217,6 +225,10 @@ func (s *Store) recordsCopy() map[string]Record {
 }
 
 func (s *Store) commit(records map[string]Record) error {
+	return s.save(state{Version: 1, Records: records, KeyIDs: s.keyIDs, SuperDigest: s.data.SuperDigest})
+}
+
+func (s *Store) save(next state) error {
 	dir := filepath.Dir(s.path)
 	file, err := os.CreateTemp(dir, ".revmcp-state-*")
 	if err != nil {
@@ -226,7 +238,7 @@ func (s *Store) commit(records map[string]Record) error {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
 	}()
-	if err := json.NewEncoder(file).Encode(state{Version: 1, Records: records, KeyIDs: s.keyIDs}); err != nil {
+	if err := json.NewEncoder(file).Encode(next); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
@@ -244,8 +256,7 @@ func (s *Store) commit(records map[string]Record) error {
 		return err
 	}
 	// After rename the new state is authoritative, including if directory sync fails.
-	s.data.Records = records
-	s.data.KeyIDs = s.keyIDs
+	s.data = next
 	return directory.Sync()
 }
 
@@ -458,7 +469,8 @@ func (s *Store) Get(name string, reveal bool, kind string) (Detail, error) {
 func (s *Store) detail(record Record, reveal bool, kind string) Detail {
 	now := s.now().Unix()
 	info := Detail{
-		ChannelID: record.ID, Name: record.Name, Target: record.Policy.Target, Mode: record.Policy.Mode,
+		MCPRevision: record.mcpRevision(),
+		ChannelID:   record.ID, Name: record.Name, Target: record.Policy.Target, Mode: record.Policy.Mode,
 		AgentExpires: time.Unix(record.Agent.Expires, 0), MCPExpires: time.Unix(record.MCP.Expires, 0),
 		AgentActive: s.active(Agent, record.Agent, now),
 		MCPActive:   s.active(MCP, record.MCP, now),

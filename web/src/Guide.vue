@@ -15,7 +15,8 @@ const mode = ref<Mode>('readonly')
 const ttl = ref('')
 const allowPath = ref('')
 const show = ref(false)
-const status = ref('')
+import { useCopy } from './copy'
+const { copy, status } = useCopy()
 const endpoint = computed(() => {
   try {
     const u = new URL(origins.value[view.value])
@@ -70,33 +71,6 @@ function switchView(next: typeof view.value) {
   view.value = next
   show.value = false
   status.value = ''
-}
-async function copy(value: string, what: string) {
-  try {
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(value)
-    } else {
-      // A modal dialog makes everything outside it inert, including inputs.
-      const dialog = document.querySelector('dialog[open]')
-      if (!dialog) throw new Error('接入向导已关闭')
-      const focused = document.activeElement
-      const field = document.createElement('textarea')
-      field.readOnly = true
-      field.value = value
-      field.className = 'copy-buffer'
-      dialog.append(field)
-      try {
-        field.select()
-        if (!document.execCommand('copy')) throw new Error('无法复制')
-      } finally {
-        field.remove()
-        if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
-      }
-    }
-    status.value = what + '已复制'
-  } catch {
-    status.value = '浏览器不支持自动复制，请手动复制。复制凭证时请先点击「显示」。'
-  }
 }
 </script>
 <template>

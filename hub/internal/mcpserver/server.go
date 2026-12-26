@@ -98,7 +98,7 @@ func (g *Gateway) RegisterRoutes(mux *http.ServeMux, verifier sdkauth.TokenVerif
 		return g.buildServer(targetID)
 	}, opts)
 
-	mux.Handle("/mcp", authMW(aggHandler))
+	mux.Handle("/mcp", sdkauth.RequireBearerToken(verifier, &sdkauth.RequireBearerTokenOptions{AllowMissingExpiration: true})(aggHandler))
 	mux.Handle("/mcp/{target_id}", authMW(isolatedHandler))
 }
 
@@ -128,6 +128,8 @@ type ListTargetsInput struct {
 }
 
 type TargetSummary struct {
+	ChannelMode  proto.Mode        `json:"channel_mode,omitempty"`
+	Channel      string            `json:"channel,omitempty"`
 	TargetID     string            `json:"target_id"`
 	Hostname     string            `json:"hostname"`
 	Arch         string            `json:"arch"`
@@ -142,7 +144,8 @@ type TargetSummary struct {
 }
 
 type ListTargetsOutput struct {
-	Targets []TargetSummary `json:"targets"`
+	Channels []string        `json:"channels,omitempty"`
+	Targets  []TargetSummary `json:"targets"`
 }
 
 type TargetOnlyInput struct {
@@ -371,15 +374,16 @@ func (g *Gateway) handleListTargets(_ context.Context, req *mcp.CallToolRequest,
 
 	tagKey, tagVal, _ := strings.Cut(strings.TrimSpace(in.Tag), "=")
 	allowed := hubauth.AllowedTargetsFromToken(info)
-	entries := g.registry.ListIn(hubauth.ChannelID(info), tagKey, tagVal)
-
-	out := ListTargetsOutput{Targets: make([]TargetSummary, 0, len(entries))}
-	for _, e := range entries {
-		if !policy.TargetAllowed(allowed, e.Info.TargetID) {
-			continue
+	out := ListTargetsOutput{Targets: []TargetSummary{}}
+	add := func(name string, mode proto.Mode, e *registry.Entry) {
+		id := e.Info.TargetID
+		if name != "" {
+			id = name + "/" + id
 		}
 		out.Targets = append(out.Targets, TargetSummary{
-			TargetID:     e.Info.TargetID,
+			ChannelMode:  mode,
+			Channel:      name,
+			TargetID:     id,
 			Hostname:     e.Info.Hostname,
 			Arch:         e.Info.Arch,
 			InContainer:  e.Info.InContainer,
@@ -393,6 +397,29 @@ func (g *Gateway) handleListTargets(_ context.Context, req *mcp.CallToolRequest,
 		})
 	}
 
+	if access := hubauth.Super(info); access != nil {
+		groups := g.registry.ByChannel()
+		for _, d := range access.Channels() {
+			out.Channels = append(out.Channels, d.Name)
+			for _, e := range groups[d.ChannelID] {
+				if tagKey != "" {
+					v, ok := e.Info.Tags[tagKey]
+					if !ok || tagVal != "" && tagVal != v {
+						continue
+					}
+				}
+				if policy.TargetAllowed([]string{d.Target}, e.Info.TargetID) {
+					add(d.Name, d.Mode, e)
+				}
+			}
+		}
+	} else {
+		for _, e := range g.registry.ListIn(hubauth.ChannelID(info), tagKey, tagVal) {
+			if policy.TargetAllowed(allowed, e.Info.TargetID) {
+				add("", "", e)
+			}
+		}
+	}
 	g.auditCall(traceID, info, "", "list_targets", args, "allow", "", nil, time.Since(start), false)
 	return nil, out, nil
 }
@@ -500,6 +527,17 @@ func (g *Gateway) execShellSession(ctx context.Context, req *mcp.CallToolRequest
 	}
 }
 
+func authorizeTarget(req *mcp.CallToolRequest, targetID, requiredScope, rpcMethod string) (*sdkauth.TokenInfo, string, error) {
+	info, targetID, err := hubauth.ResolveTarget(tokenInfo(req), targetID)
+	if err == nil {
+		err = policy.Authorize(info, requiredScope, targetID)
+	}
+	if err == nil && rpcMethod == proto.MethodFSUpload && !policy.HasScope(info.Scopes, policy.ScopeExecFull) && !policy.HasScope(info.Scopes, policy.ScopeExecSession) {
+		err = fmt.Errorf("file upload requires exec:full or exec:session")
+	}
+	return info, targetID, err
+}
+
 func (g *Gateway) callAgent(
 	ctx context.Context,
 	req *mcp.CallToolRequest,
@@ -509,9 +547,8 @@ func (g *Gateway) callAgent(
 ) error {
 	start := time.Now()
 	traceID := newTraceID()
-	info := tokenInfo(req)
-
-	if err := policy.Authorize(info, requiredScope, targetID); err != nil {
+	info, targetID, err := authorizeTarget(req, targetID, requiredScope, rpcMethod)
+	if err != nil {
 		g.auditCall(traceID, info, targetID, toolName, auditArgs, "deny", err.Error(), nil, time.Since(start), false)
 		return err
 	}

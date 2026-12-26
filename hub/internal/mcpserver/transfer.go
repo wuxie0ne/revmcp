@@ -75,12 +75,10 @@ func (g *Gateway) handleFile(ctx context.Context, req *mcp.CallToolRequest, targ
 		if in.Upload == nil {
 			return reject(fmt.Errorf("upload parameters are required for action=upload"))
 		}
-		info := tokenInfo(req)
-		if err := policy.Authorize(info, "", targetID); err != nil {
-			return reject(err)
-		}
-		if !policy.HasScope(info.Scopes, policy.ScopeExecFull) && !policy.HasScope(info.Scopes, policy.ScopeExecSession) {
-			return reject(fmt.Errorf("file upload requires exec:full or exec:session"))
+		// Reject before decoding. callAgent rechecks the grant after decompression.
+		if info, id, err := authorizeTarget(req, targetID, "", proto.MethodFSUpload); err != nil {
+			g.auditCall(newTraceID(), info, id, "file", args, "deny", err.Error(), nil, time.Since(start), false)
+			return nil, proto.FileTransferResult{}, err
 		}
 		upload := in.Upload
 		args["size"] = upload.Size

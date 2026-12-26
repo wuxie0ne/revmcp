@@ -234,6 +234,56 @@ tokens:
   await page.getByText(/--target-id test-01/).waitFor()
   await click('关闭')
   await snap('admin')
+  await click('超管 MCP 密钥')
+  await click('生成密钥')
+  const keyField = page.getByLabel('新密钥')
+  const firstKey = await keyField.inputValue()
+  assert.ok(firstKey.startsWith('revmcp-super-v1.'))
+  if (!allowHTTP)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base })
+  await click('复制密钥')
+  await page.getByText('密钥已复制').waitFor()
+  if (!allowHTTP)
+    assert.ok(await page.evaluate(async (key) => (await navigator.clipboard.readText()) === key, firstKey))
+  await click('已保存')
+  await page.getByRole('combobox', { name: /授权渠道/ }).selectOption({ index: 1 })
+  await click('授予临时执行权限')
+  await button('撤销执行授权').waitFor()
+  const superPath = '/admin/super-mcp'
+  const { fingerprint, grant_id } = await api(superPath, admin)
+  assert.ok(grant_id)
+  await api(superPath, admin, 'POST', { action: 'withdraw', fingerprint, grant_id })
+  const replacement = await api(superPath, admin, 'POST', {
+    action: 'grant',
+    fingerprint,
+    channel: issued.channel,
+    mcp_revision: issued.mcp_revision,
+  })
+  const conflict = page.waitForResponse((r) => r.url().endsWith(superPath))
+  await click('撤销执行授权')
+  assert.equal((await conflict).status(), 409)
+  assert.equal((await api(superPath, admin)).grant_id, replacement.grant_id)
+  await click('关闭')
+  await click('超管 MCP 密钥')
+  await click('撤销执行授权')
+  await button('授予临时执行权限').waitFor()
+  await click('关闭')
+  await click('超管 MCP 密钥')
+  await click('轮换密钥')
+  await click('确认轮换')
+  assert.ok((await keyField.inputValue()) !== firstKey)
+  await click('关闭')
+  const state = await api('/admin/super-mcp', admin)
+  assert.ok(state.fingerprint && !state.token)
+  const denied = await fetch(base + '/admin/super-mcp', {
+    headers: { Authorization: 'Bearer ' + issued.mcp_bearer },
+  })
+  assert.equal(denied.status, 401)
+  await click('超管 MCP 密钥')
+  await click('停用密钥')
+  await click('确认停用')
+  await button('生成密钥').waitFor()
+  await click('关闭')
   const startAgent = () =>
     spawn(
       process.env.REVMCP_AGENT_BIN,
@@ -525,7 +575,20 @@ tokens:
   await page.reload()
   await button('登录').waitFor()
   const log = await readFile(audit, 'utf8')
-  for (const v of [admin, issued.enrollment_token, issued.mcp_bearer, 'web-marker'])
+  for (const op of ['issue', 'rotate', 'grant', 'withdraw', 'disable'])
+    assert.ok(log.includes('admin.super_mcp.' + op))
+  const events = log.trim().split('\n').map(JSON.parse)
+  const changes = events.filter((e) => e.args_redacted?.grant?.grant_id === replacement.grant_id)
+  assert.deepEqual(
+    changes.map((e) => e.tool),
+    ['admin.super_mcp.grant', 'admin.super_mcp.withdraw'],
+  )
+  for (const e of changes) {
+    assert.ok(e.channel_id)
+    assert.equal(e.args_redacted.grant.until, replacement.until)
+    assert.ok(e.args_redacted.grant.scopes.includes('exec:full'))
+  }
+  for (const v of [admin, firstKey, issued.enrollment_token, issued.mcp_bearer, 'web-marker'])
     assert.ok(!log.includes(v))
   assert.deepEqual(errors, [])
 }

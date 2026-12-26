@@ -187,7 +187,7 @@ func runServe(args []string) error {
 
 	mainMux := http.NewServeMux()
 	bearerVerifier := hubauth.NewChannelBearerVerifier(store)
-	mcpGW.RegisterRoutes(mainMux, bearerVerifier)
+	mcpGW.RegisterRoutes(mainMux, hubauth.WithSuperBearer(store, bearerVerifier))
 	if cfg.Management.Console {
 		if cfg.Management.AllowInsecureHTTP {
 			logger.Warn("console login over plaintext HTTP enabled; restrict access to trusted networks")

@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/revmcp/revmcp/hub/internal/channel"
@@ -34,4 +36,44 @@ func NewChannelBearerVerifier(store *channel.Store) sdkauth.TokenVerifier {
 			},
 		}, nil
 	}
+}
+
+// WithSuperBearer extends only the aggregate MCP endpoint, never console login.
+func WithSuperBearer(store *channel.Store, normal sdkauth.TokenVerifier) sdkauth.TokenVerifier {
+	return func(ctx context.Context, token string, r *http.Request) (*sdkauth.TokenInfo, error) {
+		if r.URL.Path == "/mcp" && strings.HasPrefix(token, "revmcp-super-v1.") {
+			access := store.VerifySuper(token)
+			if access == nil {
+				return nil, sdkauth.ErrInvalidToken
+			}
+			return &sdkauth.TokenInfo{UserID: "super:mcp", Scopes: []string{"read"}, Extra: map[string]any{"super": access}}, nil
+		}
+		return normal(ctx, token, r)
+	}
+}
+
+func Super(info *sdkauth.TokenInfo) *channel.SuperAccess {
+	if info == nil {
+		return nil
+	}
+	access, _ := info.Extra["super"].(*channel.SuperAccess)
+	return access
+}
+
+func ResolveTarget(info *sdkauth.TokenInfo, target string) (*sdkauth.TokenInfo, string, error) {
+	access := Super(info)
+	if access == nil {
+		return info, target, nil
+	}
+	name, id, ok := strings.Cut(target, "/")
+	if !ok || !channel.ValidName(id) {
+		return info, target, fmt.Errorf("use channel/target_id from list_targets")
+	}
+	d, err := access.Resolve(name)
+	if err != nil {
+		return info, target, err
+	}
+	return &sdkauth.TokenInfo{UserID: info.UserID, Scopes: d.MCPScopes, Extra: map[string]any{
+		extraKeyChannelID: d.ChannelID, ExtraKeyAllowedTargets: []string{d.Target},
+	}}, id, nil
 }

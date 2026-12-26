@@ -412,3 +412,79 @@ func TestToolCallsBoundToSelectedConnection(t *testing.T) {
 		}
 	}
 }
+
+func TestSuperMCP(t *testing.T) {
+	store, ops := issueMCPTestChannel(t, []string{"read", "exec:full", "exec:session"})
+	key, err := store.ChangeSuper(channel.SuperChange{Action: "issue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := store.Issue("dev", channel.Policy{Target: "*", Mode: proto.ModeFull, AgentTTL: time.Hour, MCPTTL: time.Hour, MCPScopes: []string{"exec:full"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New()
+	for _, id := range []string{ops.ChannelID, dev.ChannelID} {
+		addTestTarget(t, reg, id, proto.AgentInfo{TargetID: "prod-node", Mode: proto.ModeFull, FileTransferVersion: proto.FileTransferVersion})
+	}
+	addTestTarget(t, reg, ops.ChannelID, proto.AgentInfo{TargetID: "prod-ro", Mode: proto.ModeReadOnly})
+	var audit bytes.Buffer
+	mux := http.NewServeMux()
+	NewGateway("test", reg, policy.NewAuditLoggerWithWriter(&audit)).RegisterRoutes(mux, hubauth.WithSuperBearer(store, hubauth.NewChannelBearerVerifier(store)))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	url := ts.URL + "/mcp"
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_targets","arguments":{}}}`
+	code, body := postMCP(t, url, key.Token, list)
+	if code != 200 || !strings.Contains(body, "ops/prod-node") || !strings.Contains(body, "dev/prod-node") {
+		t.Fatalf("listing: %d %s", code, body)
+	}
+	if code, _ := postMCP(t, url+"/prod-node", key.Token, list); code != 401 {
+		t.Fatal("accepted isolated endpoint")
+	}
+	check := func(token, tool, id string, allow bool) {
+		t.Helper()
+		args := `"target_id":"` + id + `"`
+		switch tool {
+		case "file":
+			args += `,"action":"upload","path":"/tmp/demo","upload":{"size":0,"wire_size":0,"encoding":"identity","sha256":"` + proto.FileSHA256(nil) + `","content_base64":""}`
+		case "shell_session":
+			args += `,"action":"open"`
+		case "exec_command":
+			args += `,"command":"pwd"`
+		}
+		status, result := postMCP(t, url, token, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"`+tool+`","arguments":{`+args+`}}}`)
+		if status != 200 || strings.Contains(result, `"isError":true`) == allow || !strings.Contains(result, `"result"`) {
+			t.Fatalf("%s %s: %d %s", tool, id, status, result)
+		}
+	}
+	check(key.Token, "get_system_info", "dev/prod-node", true)
+	check(key.Token, "get_system_info", "prod-node", false)
+	check(ops.Bearer, "get_system_info", "dev/prod-node", false)
+	for _, tool := range []string{"exec_command", "file", "shell_session"} {
+		check(key.Token, tool, "ops/prod-node", false)
+	}
+	if _, err := store.ChangeSuper(channel.SuperChange{Action: "grant", Fingerprint: key.Fingerprint, Channel: ops.Name, MCPRevision: ops.MCPRevision}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"exec_command", "file", "shell_session"} {
+		check(key.Token, tool, "ops/prod-node", true)
+	}
+	check(key.Token, "exec_command", "ops/prod-ro", false)
+	check(key.Token, "exec_command", "dev/prod-node", false)
+	if _, err := store.ChangeSuper(channel.SuperChange{Action: "withdraw", Fingerprint: key.Fingerprint, GrantID: store.SuperStatus().GrantID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"exec_command", "file", "shell_session"} {
+		check(key.Token, tool, "ops/prod-node", false)
+	}
+	if _, err := store.ChangeSuper(channel.SuperChange{Action: "disable", Fingerprint: key.Fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := postMCP(t, url, key.Token, list); code != 401 {
+		t.Fatal("disabled key accepted")
+	}
+	if strings.Contains(audit.String(), key.Token) || !strings.Contains(audit.String(), "super:mcp") || !strings.Contains(audit.String(), dev.ChannelID) {
+		t.Fatal("invalid audit")
+	}
+}

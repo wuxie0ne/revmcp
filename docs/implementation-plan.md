@@ -81,3 +81,11 @@
 - [配置检查](../hub/cmd/revmcp-hub/main_test.go)覆盖端口已占用、覆盖监听地址、未知字段、多个 YAML 文档和互斥的换钥参数。用临时配置确认 `--check-config` 输出管理台路径与 HTTP 开关，不写渠道状态、锁或审计文件。
 - Linux arm64 本机通过 `make test vet lint build verify-static test-e2e test-web build-native`、前端格式检查、文档链接及示例检查和 `git diff --check`。两个架构的 Hub 和 Agent 共四个本地预打包归档通过 SHA-256、ELF 架构和静态链接检查。解包后用一次性凭证及回环端口验证 README 中的签发、登录页资源、目标列表和三项原生诊断。
 - 通过临时 QEMU 用户态模拟器运行 amd64 版 Hub 端到端测试，连接原生 arm64 Agent。反向组合使用原生 arm64 Hub 和模拟 amd64 Agent 通过两组浏览器流程。模拟测试未启用 amd64 竞态检测。未在原生 amd64 主机运行，未运行 Dockerfile 的 Alpine 和 CentOS 7 阶段，未触发远端 CI、发布或线上部署。
+
+### 超管 MCP 密钥与跨渠道访问
+
+- [状态测试](../hub/internal/channel/store_test.go)覆盖摘要持久化、重启、临时授权超时、渠道凭证轮换、过期页面提交和密钥停用。[MCP 测试](../hub/internal/mcpserver/server_test.go)覆盖同名目标隔离、授权范围、只读模式拒绝、撤销和审计。
+- [浏览器测试](../web/tests/console.test.mjs)在回环安全上下文和显式 HTTP 测试环境中完成生成、复制、临时授权、撤销、轮换和停用。安全上下文比对剪贴板内容。另用临时配置接入两台名为 `remote-99` 的真实 Agent，验证跨渠道查询、最高模式、系统诊断和轮换后旧密钥返回 `401`。
+- Linux arm64 通过 `make test vet lint build verify-static test-e2e test-web` 和前端格式检查。QEMU 模拟 amd64 Hub、原生 arm64 Agent 通过端到端及 MCP 测试，未在原生 amd64 上验证。
+- 在临时状态中复现旧页面向同名重建渠道误授权限、撤销其他渠道新授权的问题。修复后，状态测试覆盖渠道重建、MCP 凭证轮换、授权过期及跨渠道撤销冲突。MCP 测试验证命令、上传与 Shell 在授权前、授权中和撤销后的访问结果。
+- 两组 Chromium 测试均在同一渠道撤销并重新授权，确认旧窗口提交返回 `409`、新授权保持有效，重新打开后可正常撤销。按授权 ID 核对审计中的渠道 ID、执行 Scope 和截止时间。本轮 Linux arm64 通过 `make test vet lint build verify-static test-e2e test-web`、前端格式和文档链接检查。

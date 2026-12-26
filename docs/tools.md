@@ -56,6 +56,12 @@ Web 仅提供单次非交互命令。持久会话仍使用 `shell_session`。文
 
 自建客户端需要在操作前核对连接时，可将 `list_targets` 返回的 `connected_at` 原样填入 `params._meta["revmcp/connectedAt"]`。保留完整时间精度，避免经日期对象转换造成舍入。若收到 `target connection changed`，重新获取列表并确认主机，不要自动重试写入操作。
 
+### 跨渠道访问
+
+[超管 MCP 密钥](operations.md#超管-mcp-密钥) 仅用于 `/mcp`。调用 `list_targets` 可查看渠道名列表 `channels` 和在线主机 `targets`。每台主机包含渠道名 `channel`、渠道最高模式 `channel_mode`、实际模式 `mode` 和带渠道前缀的 `target_id`。直接复用返回的 ID，例如调用 `get_system_info` 时传入 `{"target_id":"demo/remote-99"}`。缺少渠道前缀会被拒绝。普通渠道客户端继续使用 `remote-99`。
+
+超管密钥默认具有跨渠道 `read`，执行类工具需管理员临时授权。主机的 `full` 模式只表示 Agent 的能力，不能单独授予调用者执行权限。
+
 ## MCP Scope 与 Agent Mode
 
 Scope 决定 MCP Bearer 可以调用的工具。签发渠道时可以重复传 `--scope`，也可以在渠道预设的 `mcp_scopes` 中配置。Hub 同时检查渠道和目标规则。

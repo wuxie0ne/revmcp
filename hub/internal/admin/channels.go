@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -31,6 +32,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, verifier sdkauth.TokenVerif
 		})))
 	}
 
+	add("GET /admin/super-mcp", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, h.channels.SuperStatus())
+	})
+	add("POST /admin/super-mcp", h.changeSuper)
 	add("POST /admin/channels", func(w http.ResponseWriter, r *http.Request) {
 		var issue IssueChannel
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
@@ -123,7 +128,7 @@ func (h *Handler) channelResponse(w http.ResponseWriter, r *http.Request, operat
 
 func writeChannelError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, channel.ErrExists):
+	case errors.Is(err, channel.ErrExists), errors.Is(err, channel.ErrSuperChanged):
 		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, channel.ErrInvalid):
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -132,4 +137,41 @@ func writeChannelError(w http.ResponseWriter, err error) {
 	default:
 		writeJSONError(w, http.StatusInternalServerError, "channel state operation failed")
 	}
+}
+
+func (h *Handler) changeSuper(w http.ResponseWriter, r *http.Request) {
+	var input channel.SuperChange
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	decoder.DisallowUnknownFields()
+	info := sdkauth.TokenInfoFromContext(r.Context())
+	args := map[string]any{}
+	tool := "admin.super_mcp"
+	var result channel.SuperStatus
+	err := channel.ErrInvalid
+	if decoder.Decode(&input) == nil && decoder.Decode(new(any)) == io.EOF {
+		switch input.Action {
+		case "issue", "rotate", "disable", "grant", "withdraw":
+			tool += "." + input.Action
+			if input.Action == "grant" && channel.ValidName(input.Channel) {
+				args["channel"] = input.Channel
+			}
+			result, err = h.channels.ChangeSuper(input)
+		}
+	}
+	if err != nil {
+		h.auditEvent(newTraceID(), info, "", "", tool, args, "deny", "operation rejected", 0)
+		writeChannelError(w, err)
+		return
+	}
+	grant := result.ExecutionGrant
+	if grant == nil {
+		grant = result.Ended
+	}
+	var channelID string
+	if grant != nil {
+		channelID = grant.ChannelID
+		args["grant"] = grant
+	}
+	h.auditEvent(newTraceID(), info, channelID, "", tool, args, "allow", "completed", 0)
+	writeJSON(w, http.StatusOK, result)
 }

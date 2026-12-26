@@ -29,6 +29,7 @@ import Modal from './Modal.vue'
 import Channels from './Channels.vue'
 import Hosts from './Hosts.vue'
 import Guide from './Guide.vue'
+import SuperKey from './SuperKey.vue'
 
 const props = defineProps<{ data: Overview; page: 'channels' | 'hosts'; client: Client; now: number }>()
 const emit = defineEmits<{
@@ -224,10 +225,13 @@ function perform() {
       <p class="sub" v-if="page === 'channels'">管理 Agent 注册与 MCP 访问权限，按渠道隔离目标主机。</p>
       <p class="sub" v-else>共 {{ data.targets.length }} 台主机在线。打开主机前需切换到所属渠道。</p>
     </div>
-    <button v-if="page === 'channels'" class="primary" @click="open('new')">
-      <Plus />
-      新建渠道
-    </button>
+    <div v-if="page === 'channels'" class="actions">
+      <SuperKey :client="client" :channels="data.channels" :now="now" @error="emit('error', $event)" />
+      <button class="primary" @click="open('new')">
+        <Plus />
+        新建渠道
+      </button>
+    </div>
     <button
       v-else-if="expired.size"
       class="danger"
