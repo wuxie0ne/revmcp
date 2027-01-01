@@ -254,29 +254,12 @@ tokens:
   if (!allowHTTP)
     assert.ok(await page.evaluate(async (key) => (await navigator.clipboard.readText()) === key, firstKey))
   await click('已保存')
-  await page.getByRole('combobox', { name: /授权渠道/ }).selectOption({ index: 1 })
-  await click('授予临时执行权限')
-  await button('撤销执行授权').waitFor()
-  const superPath = '/admin/super-mcp'
-  const { fingerprint, grant_id } = await api(superPath, admin)
-  assert.ok(grant_id)
-  await api(superPath, admin, 'POST', { action: 'withdraw', fingerprint, grant_id })
-  const replacement = await api(superPath, admin, 'POST', {
-    action: 'grant',
-    fingerprint,
-    channel: issued.channel,
-    mcp_revision: issued.mcp_revision,
+  const stale = await fetch(base + '/admin/super-mcp', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'rotate', fingerprint: '0000000000000000' }),
   })
-  const conflict = page.waitForResponse((r) => r.url().endsWith(superPath))
-  await click('撤销执行授权')
-  assert.equal((await conflict).status(), 409)
-  assert.equal((await api(superPath, admin)).grant_id, replacement.grant_id)
-  await click('关闭')
-  await click('超管 MCP 密钥')
-  await click('撤销执行授权')
-  await button('授予临时执行权限').waitFor()
-  await click('关闭')
-  await click('超管 MCP 密钥')
+  assert.equal(stale.status, 409)
   await click('轮换密钥')
   await click('确认轮换')
   assert.ok((await keyField.inputValue()) !== firstKey)
@@ -599,19 +582,7 @@ tokens:
   await page.reload()
   await button('登录').waitFor()
   const log = await readFile(audit, 'utf8')
-  for (const op of ['issue', 'rotate', 'grant', 'withdraw', 'disable'])
-    assert.ok(log.includes('admin.super_mcp.' + op))
-  const events = log.trim().split('\n').map(JSON.parse)
-  const changes = events.filter((e) => e.args_redacted?.grant?.grant_id === replacement.grant_id)
-  assert.deepEqual(
-    changes.map((e) => e.tool),
-    ['admin.super_mcp.grant', 'admin.super_mcp.withdraw'],
-  )
-  for (const e of changes) {
-    assert.ok(e.channel_id)
-    assert.equal(e.args_redacted.grant.until, replacement.until)
-    assert.ok(e.args_redacted.grant.scopes.includes('exec:full'))
-  }
+  for (const op of ['issue', 'rotate', 'disable']) assert.ok(log.includes('admin.super_mcp.' + op))
   for (const v of [admin, firstKey, issued.enrollment_token, issued.mcp_bearer, 'web-marker'])
     assert.ok(!log.includes(v))
   assert.deepEqual(errors, [])

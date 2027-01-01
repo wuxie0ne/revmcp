@@ -112,7 +112,7 @@ func (g *Gateway) prepare(req *mcp.CallToolRequest, target string, in UploadInpu
 	if err = checkConnection(req, entry, method, info.Scopes); err != nil {
 		return out, err
 	}
-	current := hubauth.CurrentGrant(tokenInfo(req), target, channel, upload)
+	current := hubauth.CurrentGrant(tokenInfo(req), target, channel)
 	if current == nil || !current() {
 		return out, fmt.Errorf("inactive credential")
 	}

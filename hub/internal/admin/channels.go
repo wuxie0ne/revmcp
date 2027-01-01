@@ -150,11 +150,8 @@ func (h *Handler) changeSuper(w http.ResponseWriter, r *http.Request) {
 	err := channel.ErrInvalid
 	if decoder.Decode(&input) == nil && decoder.Decode(new(any)) == io.EOF {
 		switch input.Action {
-		case "issue", "rotate", "disable", "grant", "withdraw":
+		case "issue", "rotate", "disable":
 			tool += "." + input.Action
-			if input.Action == "grant" && channel.ValidName(input.Channel) {
-				args["channel"] = input.Channel
-			}
 			result, err = h.channels.ChangeSuper(input)
 		}
 	}
@@ -163,15 +160,6 @@ func (h *Handler) changeSuper(w http.ResponseWriter, r *http.Request) {
 		writeChannelError(w, err)
 		return
 	}
-	grant := result.ExecutionGrant
-	if grant == nil {
-		grant = result.Ended
-	}
-	var channelID string
-	if grant != nil {
-		channelID = grant.ChannelID
-		args["grant"] = grant
-	}
-	h.auditEvent(newTraceID(), info, channelID, "", tool, args, "allow", "completed", 0)
+	h.auditEvent(newTraceID(), info, "", "", tool, args, "allow", "completed", 0)
 	writeJSON(w, http.StatusOK, result)
 }

@@ -89,6 +89,7 @@
 - Linux arm64 通过 `make test vet lint build verify-static test-e2e test-web` 和前端格式检查。QEMU 模拟 amd64 Hub、原生 arm64 Agent 通过端到端及 MCP 测试，未在原生 amd64 上验证。
 - 在临时状态中复现旧页面向同名重建渠道误授权限、撤销其他渠道新授权的问题。修复后，状态测试覆盖渠道重建、MCP 凭证轮换、授权过期及跨渠道撤销冲突。MCP 测试验证命令、上传与 Shell 在授权前、授权中和撤销后的访问结果。
 - 两组 Chromium 测试均在同一渠道撤销并重新授权，确认旧窗口提交返回 `409`、新授权保持有效，重新打开后可正常撤销。按授权 ID 核对审计中的渠道 ID、执行 Scope 和截止时间。本轮 Linux arm64 通过 `make test vet lint build verify-static test-e2e test-web`、前端格式和文档链接检查。
+- 调整超管 MCP 密钥为默认拥有跨渠道最高 MCP 权限（`read`、`exec:restricted`、`exec:full`、`exec:session`），移除临时执行授权（`ExecutionGrant`、`grant`、`withdraw`、`mcp_revision`）流程与界面，仍保留 `channel/target_id` 定位、目标规则、Agent 模式与本地策略校验，以及 `/mcp` 端点限定。Linux arm64 通过 `cd web && mise exec -- npx prettier --check src tests`、`make test vet lint build verify-static`、`make test-e2e` 和 `make test-web`（两组 Chromium 用例通过），未在原生 amd64 主机验证。
 
 ### 文件协议 v3 与 HTTPS 数据传输
 

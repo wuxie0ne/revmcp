@@ -1,35 +1,22 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { KeyRound, Copy } from '@lucide/vue'
 import Modal from './Modal.vue'
-import { type Client, type Channel, date, Unauthorized } from './api'
+import { type Client, Unauthorized } from './api'
 import { useCopy } from './copy'
-const props = defineProps<{ client: Client; channels: Channel[]; now: number }>()
+const props = defineProps<{ client: Client }>()
 const emit = defineEmits<{ error: [e: unknown] }>()
 interface Status {
   fingerprint: string
   token?: string
-  grant_id?: string
-  channel?: string
-  until?: string
 }
 const current = ref<Status>()
 const open = ref(false)
 const busy = ref(false)
 const error = ref('')
 const show = ref(false)
-const channel = ref<Channel>()
 const confirm = ref<'' | 'rotate' | 'disable'>('')
 const { status, copy } = useCopy()
-const eligible = computed(() =>
-  props.channels.filter(
-    (c) =>
-      c.mcp_active &&
-      Date.parse(c.mcp_expires_at) > props.now &&
-      c.mcp_scopes.some((s) => s.startsWith('exec:')) &&
-      c.access !== 'readonly',
-  ),
-)
 function closeDialog() {
   open.value = false
   reset()
@@ -41,13 +28,12 @@ function saved() {
 }
 function reset() {
   current.value = undefined
-  channel.value = undefined
   confirm.value = ''
   show.value = false
   status.value = ''
   error.value = ''
 }
-async function request(action?: 'issue' | 'rotate' | 'disable' | 'grant' | 'withdraw') {
+async function request(action?: 'issue' | 'rotate' | 'disable') {
   if (busy.value) return
   if (!action) {
     reset()
@@ -63,9 +49,6 @@ async function request(action?: 'issue' | 'rotate' | 'disable' | 'grant' | 'with
         ? {
             action,
             fingerprint: current.value?.fingerprint,
-            channel: action === 'grant' ? channel.value?.channel : undefined,
-            mcp_revision: action === 'grant' ? channel.value?.mcp_revision : undefined,
-            grant_id: action === 'withdraw' ? current.value?.grant_id : undefined,
           }
         : undefined,
     )
@@ -88,7 +71,8 @@ async function request(action?: 'issue' | 'rotate' | 'disable' | 'grant' | 'with
     <p class="sub">
       在聚合端点
       <code>/mcp</code>
-      使用此密钥，可查看所有渠道、诊断在线主机并读取 Agent 允许的文件。密钥长期有效，请妥善保管。
+      使用此密钥，默认拥有所有渠道的最高 MCP 权限（读取、命令执行、持久 Shell 和文件传输），仍受目标规则及各
+      Agent 模式与本地策略限制。密钥长期有效，请妥善保管。
     </p>
     <template v-if="current">
       <template v-if="!current.fingerprint">
@@ -123,9 +107,7 @@ async function request(action?: 'issue' | 'rotate' | 'disable' | 'grant' | 'with
           <p role="status" v-if="status">{{ status }}</p>
         </template>
         <template v-else-if="confirm">
-          <p>
-            确认{{ confirm === 'rotate' ? '轮换' : '停用' }}密钥？旧密钥将立即失效，临时执行授权也会撤销。
-          </p>
+          <p>确认{{ confirm === 'rotate' ? '轮换' : '停用' }}密钥？旧密钥将立即失效。</p>
           <div class="dialog-actions">
             <button :disabled="busy" @click="confirm = ''">取消</button>
             <button class="danger" :disabled="busy" @click="request(confirm)">
@@ -134,28 +116,6 @@ async function request(action?: 'issue' | 'rotate' | 'disable' | 'grant' | 'with
           </div>
         </template>
         <template v-else>
-          <b>临时执行授权</b>
-          <template v-if="current.channel && current.until && Date.parse(current.until) > now">
-            <p>{{ current.channel }} · 截止 {{ date(current.until) }}</p>
-            <button :disabled="busy" @click="request('withdraw')">撤销执行授权</button>
-          </template>
-          <template v-else-if="eligible.length">
-            <p class="sub">
-              所有持有此密钥的客户端都将获得所选渠道的执行权限，可能包含上传和 Shell。最长 10 分钟，仍受 Agent
-              限制。
-            </p>
-            <label>
-              授权渠道
-              <select v-model="channel">
-                <option :value="undefined">选择渠道</option>
-                <option v-for="c in eligible" :key="c.mcp_revision" :value="c">
-                  {{ c.channel }} · {{ c.mcp_scopes.join(' / ') }}
-                </option>
-              </select>
-            </label>
-            <button :disabled="busy || !channel" @click="request('grant')">授予临时执行权限</button>
-          </template>
-          <p v-else class="sub">暂无具备有效执行权限的渠道。</p>
           <div class="dialog-actions">
             <button class="danger" :disabled="busy" @click="confirm = 'disable'">停用密钥</button>
             <button :disabled="busy" @click="confirm = 'rotate'">轮换密钥</button>
@@ -164,6 +124,6 @@ async function request(action?: 'issue' | 'rotate' | 'disable' | 'grant' | 'with
       </template>
     </template>
     <p v-else-if="busy">读取中…</p>
-    <p role="alert" class="error" v-if="error">{{ error }} 请刷新渠道列表后重新打开窗口核对状态。</p>
+    <p role="alert" class="error" v-if="error">{{ error }} 请重新打开窗口核对状态。</p>
   </Modal>
 </template>

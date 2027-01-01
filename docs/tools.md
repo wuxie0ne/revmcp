@@ -60,7 +60,7 @@ Web 仅提供单次非交互命令。持久会话仍使用 `shell_session`。文
 
 [超管 MCP 密钥](operations.md#超管-mcp-密钥) 仅用于 `/mcp`。调用 `list_targets` 可查看渠道名列表 `channels` 和在线主机 `targets`。每台主机包含渠道名 `channel`、渠道最高模式 `channel_mode`、实际模式 `mode` 和带渠道前缀的 `target_id`。直接复用返回的 ID，例如调用 `diagnose` 时传入 `{"target_id":"demo/remote-99","view":"system"}`。缺少渠道前缀会被拒绝。普通渠道客户端继续使用 `remote-99`。
 
-超管密钥默认具有跨渠道 `read`，执行类工具需管理员临时授权。主机的 `full` 模式只表示 Agent 的能力，不能单独授予调用者执行权限。
+超管密钥默认拥有所有渠道的最高 MCP 权限（`read`、`exec:restricted`、`exec:full`、`exec:session`），无需临时授权。实际可执行的工具仍受各 Agent 的 `--mode`（`readonly` / `restricted` / `full`）和本地路径、命令策略限制。
 
 ## MCP Scope 与 Agent Mode
 

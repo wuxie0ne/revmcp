@@ -1,7 +1,6 @@
 export type Mode = 'readonly' | 'restricted' | 'full'
 export type Role = 'admin' | 'channel'
 export interface Channel {
-  mcp_revision: string
   channel: string
   access: Mode
   target_rule: string

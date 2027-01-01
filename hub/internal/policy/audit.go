@@ -115,10 +115,6 @@ func RedactMap(in map[string]any) map[string]any {
 			case "get", "head", "range", "put", "init", "part", "status", "complete", "cancel", "open", "run", "close", "upload", "download", "agent", "mcp", "identity", "gzip":
 				out[k] = v
 			}
-		case "grant":
-			if grant, ok := v.(*channel.ExecutionGrant); ok {
-				out[k] = grant
-			}
 		case "view":
 			switch v {
 			case "system", "processes", "ports":

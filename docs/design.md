@@ -126,7 +126,7 @@ Hub 先验证两个区间均为正整数闭区间且交集非空，选取交集�
 
 聚合端点还接受独立的超管 MCP Bearer。Hub 对随机 256 位密钥的 SHA-256 摘要做恒定时间校验，状态文件新增可选字段 `super_mcp_sha256`，旧文件缺省时关闭。该身份通过 `渠道名/目标ID` 定位目标，Hub 解析渠道内部 ID、检查目标规则，再使用原有限流、连接校验和审计。普通渠道和单机端点不解释此前缀。
 
-超管默认拥有跨渠道读取权限。Hub 在内存中保存至多一个执行授权，关联渠道 ID、MCP 凭证版本和到期时间。派发前核对当前密钥及授权，只有有效授权才能继承该渠道执行 Scope。轮换和停用通过同一把状态锁更新密钥并清除授权。Agent 继续独立检查本地策略。
+超管默认拥有跨渠道最高 MCP 权限（`read`、`exec:restricted`、`exec:full`、`exec:session`），无需临时授权。派发前核对当前密钥摘要及渠道存在性，Agent 继续独立检查本地模式与策略。
 
 ### 诊断输出预算
 
@@ -153,8 +153,8 @@ Hub 先验证两个区间均为正整数闭区间且交集非空，选取交集�
 
 | 方法和路径 | 行为 |
 | --- | --- |
-| `GET /admin/super-mcp` | 返回密钥指纹。存在临时授权时同时返回 `grant_id`、渠道名、执行 Scope 和截止时间。空指纹表示未启用。 |
-| `POST /admin/super-mcp` | 传 `action` 和当前 `fingerprint`。支持 `issue`、`rotate`、`disable`、`grant`、`withdraw`。`grant` 还须传 `channel` 和渠道列表中的 `mcp_revision`（绑定渠道 ID 和 MCP 凭证版本），`withdraw` 须传当前 `grant_id`。Hub 在同一把状态锁内核对并更新，指纹、版本或授权冲突返回 `409`。仅生成和轮换返回 `token`。 |
+| `GET /admin/super-mcp` | 返回密钥指纹。空指纹表示未启用。 |
+| `POST /admin/super-mcp` | 传 `action` 和当前 `fingerprint`。支持 `issue`、`rotate`、`disable`。Hub 在同一把状态锁内核对并更新，指纹冲突返回 `409`。仅生成和轮换返回 `token`。 |
 | `POST /admin/channels` | 按策略创建渠道并签发两枚凭证。同名返回 `409`。 |
 | `GET /admin/channels` | 返回带在线目标的渠道元数据数组。 |
 | `GET /admin/channels/{channel}` | 返回单个渠道元数据对象。 |

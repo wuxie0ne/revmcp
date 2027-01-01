@@ -422,15 +422,20 @@ func TestSuperMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, err := store.Issue("dev", channel.Policy{Target: "*", Mode: proto.ModeFull, AgentTTL: time.Hour, MCPTTL: time.Hour, MCPScopes: []string{"exec:full"}})
+	dev, err := store.Issue("dev", channel.Policy{Target: "*", Mode: proto.ModeFull, AgentTTL: time.Hour, MCPTTL: time.Hour, MCPScopes: []string{"read"}})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Change("dev", channel.MCP, false); err != nil {
 		t.Fatal(err)
 	}
 	reg := registry.New()
 	for _, id := range []string{ops.ChannelID, dev.ChannelID} {
 		addTestTarget(t, reg, id, proto.AgentInfo{TargetID: "prod-node", Mode: proto.ModeFull, FileTransferVersion: proto.FileTransferVersion})
 	}
-	addTestTarget(t, reg, ops.ChannelID, proto.AgentInfo{TargetID: "prod-ro", Mode: proto.ModeReadOnly})
+	addTestTarget(t, reg, ops.ChannelID, proto.AgentInfo{TargetID: "prod-ro", Mode: proto.ModeReadOnly, FileTransferVersion: proto.FileTransferVersion})
+	addTestTarget(t, reg, ops.ChannelID, proto.AgentInfo{TargetID: "prod-limited", Mode: proto.ModeRestricted, FileTransferVersion: proto.FileTransferVersion})
+	addTestTarget(t, reg, ops.ChannelID, proto.AgentInfo{TargetID: "outside", Mode: proto.ModeFull})
 	var audit bytes.Buffer
 	mux := http.NewServeMux()
 	gateway := NewGateway("test", reg, policy.NewAuditLoggerWithWriter(&audit))
@@ -464,38 +469,32 @@ func TestSuperMCP(t *testing.T) {
 			t.Fatalf("%s %s: %d %s", tool, id, status, result)
 		}
 	}
+	check(key.Token, "diagnose", "ops/outside", false)
+	check(key.Token, "diagnose", "ops/prod-ro", true)
+	check(key.Token, "exec_command", "ops/prod-limited", true)
+	check(key.Token, "prepare_upload", "ops/prod-limited", false)
+	check(key.Token, "shell_session", "ops/prod-limited", false)
 	check(key.Token, "diagnose", "dev/prod-node", true)
 	check(key.Token, "diagnose", "prod-node", false)
 	check(ops.Bearer, "diagnose", "dev/prod-node", false)
-	for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
-		check(key.Token, tool, "ops/prod-node", false)
-	}
-	if _, err := store.ChangeSuper(channel.SuperChange{Action: "grant", Fingerprint: key.Fingerprint, Channel: ops.Name, MCPRevision: ops.MCPRevision}); err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
-		check(key.Token, tool, "ops/prod-node", true)
-	}
-	var upload *transfer
-	for _, job := range gateway.transfers.jobs {
-		upload = job
-	}
-	if upload == nil || !upload.current() {
-		t.Fatal("expected upload bound to current grant")
-	}
-	check(key.Token, "exec_command", "ops/prod-ro", false)
-	check(key.Token, "exec_command", "dev/prod-node", false)
-	if _, err := store.ChangeSuper(channel.SuperChange{Action: "withdraw", Fingerprint: key.Fingerprint, GrantID: store.SuperStatus().GrantID}); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"ops/prod-node", "dev/prod-node"} {
+		for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
+			check(key.Token, tool, id, true)
+		}
 	}
 	for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
-		check(key.Token, tool, "ops/prod-node", false)
+		check(key.Token, tool, "ops/prod-ro", false)
 	}
-	if upload.current() {
-		t.Fatal("withdrawn grant left upload ticket active")
+	if len(gateway.transfers.jobs) != 2 {
+		t.Fatal("expected two authorized uploads")
 	}
 	if _, err := store.ChangeSuper(channel.SuperChange{Action: "disable", Fingerprint: key.Fingerprint}); err != nil {
 		t.Fatal(err)
+	}
+	for _, job := range gateway.transfers.jobs {
+		if job.current() {
+			t.Fatal("disabled super key left upload active")
+		}
 	}
 	if code, _ := postMCP(t, url, key.Token, list); code != 401 {
 		t.Fatal("disabled key accepted")

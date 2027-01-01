@@ -226,7 +226,7 @@ function perform() {
       <p class="sub" v-else>共 {{ data.targets.length }} 台主机在线。打开主机前需切换到所属渠道。</p>
     </div>
     <div v-if="page === 'channels'" class="actions">
-      <SuperKey :client="client" :channels="data.channels" :now="now" @error="emit('error', $event)" />
+      <SuperKey :client="client" @error="emit('error', $event)" />
       <button class="primary" @click="open('new')">
         <Plus />
         新建渠道

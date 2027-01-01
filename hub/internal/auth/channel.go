@@ -47,7 +47,7 @@ func WithSuperBearer(store *channel.Store, normal sdkauth.TokenVerifier) sdkauth
 			if access == nil {
 				return nil, sdkauth.ErrInvalidToken
 			}
-			return &sdkauth.TokenInfo{UserID: "super:mcp", Scopes: []string{"read"}, Extra: map[string]any{"super": access}}, nil
+			return &sdkauth.TokenInfo{UserID: "super:mcp", Scopes: channel.SuperMCPScopes(), Extra: map[string]any{"super": access}}, nil
 		}
 		return normal(ctx, token, r)
 	}
@@ -62,21 +62,10 @@ func Super(info *sdkauth.TokenInfo) *channel.SuperAccess {
 }
 
 // CurrentGrant lets transfers check rotation without keeping bearer secrets.
-func CurrentGrant(info *sdkauth.TokenInfo, target, channelID string, upload bool) func() bool {
+func CurrentGrant(info *sdkauth.TokenInfo, target, channelID string) func() bool {
 	if access := Super(info); access != nil {
 		name, _, _ := strings.Cut(target, "/")
-		var grantID string
-		if upload {
-			d, err := access.Resolve(name)
-			if err != nil || d.ExecutionGrantID == "" || (!slices.Contains(d.MCPScopes, "exec:full") && !slices.Contains(d.MCPScopes, "exec:session")) {
-				return nil
-			}
-			grantID = d.ExecutionGrantID
-		}
-		return func() bool {
-			d, err := access.Resolve(name)
-			return err == nil && d.ChannelID == channelID && (!upload || d.ExecutionGrantID == grantID)
-		}
+		return func() bool { d, err := access.Resolve(name); return err == nil && d.ChannelID == channelID }
 	}
 	check, _ := info.Extra["currentGrant"].(func() bool)
 	return check

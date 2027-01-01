@@ -62,20 +62,18 @@ type Record struct {
 
 // Detail contains administrator-facing metadata and explicitly requested tokens.
 type Detail struct {
-	ExecutionGrantID string     `json:"-"`
-	MCPRevision      string     `json:"mcp_revision"`
-	ChannelID        string     `json:"-"`
-	Name             string     `json:"channel"`
-	Target           string     `json:"target_rule"`
-	Mode             proto.Mode `json:"access"`
-	AgentExpires     time.Time  `json:"agent_expires_at"`
-	MCPExpires       time.Time  `json:"mcp_expires_at"`
-	AgentActive      bool       `json:"agent_active"`
-	MCPActive        bool       `json:"mcp_active"`
-	MCPScopes        []string   `json:"mcp_scopes"`
-	Targets          []string   `json:"connected_targets,omitempty"`
-	Enrollment       string     `json:"enrollment_token,omitempty"`
-	Bearer           string     `json:"mcp_bearer,omitempty"`
+	ChannelID    string     `json:"-"`
+	Name         string     `json:"channel"`
+	Target       string     `json:"target_rule"`
+	Mode         proto.Mode `json:"access"`
+	AgentExpires time.Time  `json:"agent_expires_at"`
+	MCPExpires   time.Time  `json:"mcp_expires_at"`
+	AgentActive  bool       `json:"agent_active"`
+	MCPActive    bool       `json:"mcp_active"`
+	MCPScopes    []string   `json:"mcp_scopes"`
+	Targets      []string   `json:"connected_targets,omitempty"`
+	Enrollment   string     `json:"enrollment_token,omitempty"`
+	Bearer       string     `json:"mcp_bearer,omitempty"`
 }
 
 type claims struct {
@@ -106,7 +104,6 @@ type Store struct {
 	mu     sync.RWMutex
 	data   state
 	byID   map[string]string
-	grant  ExecutionGrant
 }
 
 func Open(statePath, agentSecret, mcpSecret string, acceptKeyChange bool) (*Store, error) {
@@ -470,8 +467,7 @@ func (s *Store) Get(name string, reveal bool, kind string) (Detail, error) {
 func (s *Store) detail(record Record, reveal bool, kind string) Detail {
 	now := s.now().Unix()
 	info := Detail{
-		MCPRevision: record.mcpRevision(),
-		ChannelID:   record.ID, Name: record.Name, Target: record.Policy.Target, Mode: record.Policy.Mode,
+		ChannelID: record.ID, Name: record.Name, Target: record.Policy.Target, Mode: record.Policy.Mode,
 		AgentExpires: time.Unix(record.Agent.Expires, 0), MCPExpires: time.Unix(record.MCP.Expires, 0),
 		AgentActive: s.active(Agent, record.Agent, now),
 		MCPActive:   s.active(MCP, record.MCP, now),

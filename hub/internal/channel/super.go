@@ -5,56 +5,31 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"slices"
-	"strings"
-	"time"
-
-	"github.com/revmcp/revmcp/proto"
 )
 
-var ErrSuperChanged = errors.New("super MCP key, channel or grant changed, refresh before retrying")
+var ErrSuperChanged = errors.New("super MCP key changed, refresh before retrying")
+
+var superMCPScopes = []string{"read", "exec:restricted", "exec:full", "exec:session"}
+
+// SuperMCPScopes returns a copy of the highest MCP scopes granted to the super key.
+func SuperMCPScopes() []string {
+	return append([]string(nil), superMCPScopes...)
+}
 
 type SuperChange struct {
 	Action      string `json:"action"`
 	Fingerprint string `json:"fingerprint"`
-	Channel     string `json:"channel"`
-	MCPRevision string `json:"mcp_revision"`
-	GrantID     string `json:"grant_id"`
 }
 
 type SuperStatus struct {
 	Fingerprint string `json:"fingerprint"`
 	Token       string `json:"token,omitempty"`
-	*ExecutionGrant
-	Ended *ExecutionGrant `json:"-"` // Audit the grant removed by this change.
-}
-
-// Grants are lost on restart and bound to both the channel and its MCP credential version.
-type ExecutionGrant struct {
-	GrantID   string    `json:"grant_id"`
-	ChannelID string    `json:"-"`
-	Channel   string    `json:"channel"`
-	Scopes    []string  `json:"scopes"`
-	Until     time.Time `json:"until"`
-	revision  string
-}
-
-func (r Record) mcpRevision() string { return r.ID + "." + r.MCP.Version }
-
-func (s *Store) granted(r Record) bool {
-	now := s.now()
-	return now.Before(s.grant.Until) && s.grant.revision == r.mcpRevision() && s.active(MCP, r.MCP, now.Unix())
 }
 
 func (s *Store) superStatus() SuperStatus {
 	var status SuperStatus
 	if s.data.SuperDigest != "" {
 		status.Fingerprint = s.data.SuperDigest[:16]
-	}
-	if r, ok := s.data.Records[s.grant.Channel]; ok && s.granted(r) {
-		grant := s.grant
-		grant.Scopes = slices.Clone(grant.Scopes)
-		status.ExecutionGrant = &grant
 	}
 	return status
 }
@@ -82,43 +57,14 @@ func (s *Store) ChangeSuper(change SuperChange) (SuperStatus, error) {
 			digest := sha256.Sum256([]byte(token))
 			next.SuperDigest = hex.EncodeToString(digest[:])
 		}
-		s.grant = ExecutionGrant{}
 		if err := s.save(next); err != nil {
 			return SuperStatus{}, err
 		}
-	case "grant":
-		r, ok := s.data.Records[change.Channel]
-		if current.ExecutionGrant != nil || !ok || change.MCPRevision != r.mcpRevision() {
-			return SuperStatus{}, ErrSuperChanged
-		}
-		var scopes []string
-		for _, scope := range r.Policy.MCPScopes {
-			if strings.HasPrefix(scope, "exec:") {
-				scopes = append(scopes, scope)
-			}
-		}
-		if len(scopes) == 0 || r.Policy.Mode == proto.ModeReadOnly || !s.active(MCP, r.MCP, s.now().Unix()) {
-			return SuperStatus{}, ErrInvalid
-		}
-		until := s.now().Add(10 * time.Minute)
-		if expiry := time.Unix(r.MCP.Expires, 0); expiry.Before(until) {
-			until = expiry
-		}
-		s.grant = ExecutionGrant{
-			GrantID: randomID(), ChannelID: r.ID, Channel: r.Name,
-			revision: change.MCPRevision, Scopes: scopes, Until: until,
-		}
-	case "withdraw":
-		if current.ExecutionGrant == nil || change.GrantID != current.GrantID {
-			return SuperStatus{}, ErrSuperChanged
-		}
-		s.grant = ExecutionGrant{}
 	default:
 		return SuperStatus{}, ErrInvalid
 	}
 	status := s.superStatus()
 	status.Token = token
-	status.Ended = current.ExecutionGrant
 	return status, nil
 }
 
@@ -150,10 +96,6 @@ func (a *SuperAccess) Resolve(name string) (Detail, error) {
 		return Detail{}, ErrDenied
 	}
 	d := s.detail(r, false, "")
-	d.MCPScopes = []string{"read"}
-	if s.granted(r) {
-		d.ExecutionGrantID = s.grant.GrantID
-		d.MCPScopes = append(d.MCPScopes, s.grant.Scopes...)
-	}
+	d.MCPScopes = SuperMCPScopes()
 	return d, nil
 }

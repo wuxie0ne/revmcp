@@ -312,18 +312,13 @@ func TestSuperKeyLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ops, err := s.Issue("ops", Policy{Target: "*", Mode: proto.ModeFull, MCPScopes: []string{"exec:full"}, AgentTTL: time.Hour, MCPTTL: time.Hour})
+	ops, err := s.Issue("ops", Policy{Target: "*", Mode: proto.ModeReadOnly, MCPScopes: []string{"read"}, AgentTTL: time.Hour, MCPTTL: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant := func() {
-		t.Helper()
-		state, err := s.ChangeSuper(SuperChange{Action: "grant", Fingerprint: key.Fingerprint, Channel: ops.Name, MCPRevision: ops.MCPRevision})
-		if err != nil || state.Channel != "ops" || state.Token != "" {
-			t.Fatal("grant failed", err)
-		}
+	if _, err := s.Change("ops", MCP, false); err != nil {
+		t.Fatal(err)
 	}
-	grant()
 	raw, err := os.ReadFile(path)
 	if err != nil || strings.Contains(string(raw), key.Token) {
 		t.Fatal("invalid saved state", err)
@@ -334,26 +329,20 @@ func TestSuperKeyLifecycle(t *testing.T) {
 	s = open()
 	defer func() { _ = s.Close() }()
 	access := s.VerifySuper(key.Token)
-	if access == nil || s.SuperStatus().ExecutionGrant != nil {
-		t.Fatal("restart should preserve only the key")
+	if access == nil {
+		t.Fatal("restart did not preserve super key")
 	}
-	grant()
-	now := time.Now().Add(11 * time.Minute)
-	s.now = func() time.Time { return now }
-	if s.SuperStatus().ExecutionGrant != nil {
-		t.Fatal("grant survived expiry")
+	d, err := access.Resolve(ops.Name)
+	if err != nil || strings.Join(d.MCPScopes, ",") != "read,exec:restricted,exec:full,exec:session" {
+		t.Fatalf("super key did not receive highest scopes: %v, %v", d.MCPScopes, err)
 	}
-	if d, err := access.Resolve("ops"); err != nil || len(d.MCPScopes) != 1 || d.MCPScopes[0] != "read" {
-		t.Fatalf("expired grant retained execution scopes: %v, %v", d.MCPScopes, err)
+	for _, action := range []string{"grant", "withdraw"} {
+		if _, err := s.ChangeSuper(SuperChange{Action: action, Fingerprint: key.Fingerprint}); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("obsolete action %q should be rejected, got %v", action, err)
+		}
 	}
-	grant()
-	ops, err = s.Change("ops", MCP, true)
-	if err != nil || s.SuperStatus().ExecutionGrant != nil {
-		t.Fatal("grant survived credential rotation", err)
-	}
-	grant()
 	next, err := s.ChangeSuper(SuperChange{Action: "rotate", Fingerprint: key.Fingerprint})
-	if err != nil || s.VerifySuper(key.Token) != nil || s.VerifySuper(next.Token) == nil || next.ExecutionGrant != nil {
+	if err != nil || s.VerifySuper(key.Token) != nil || s.VerifySuper(next.Token) == nil {
 		t.Fatal("rotation failed", err)
 	}
 	if _, err := access.Resolve("ops"); err == nil {
@@ -364,58 +353,5 @@ func TestSuperKeyLifecycle(t *testing.T) {
 	}
 	if _, err := s.ChangeSuper(SuperChange{Action: "disable", Fingerprint: next.Fingerprint}); err != nil || s.VerifySuper(next.Token) != nil {
 		t.Fatal("disable failed", err)
-	}
-}
-
-func TestSuperGrantRejectsStaleSelection(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "state.json"), testAgentKey, testMCPKey, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	key, err := s.ChangeSuper(SuperChange{Action: "issue"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	issue := func(name string, mode proto.Mode, scope string) Detail {
-		t.Helper()
-		d, err := s.Issue(name, Policy{Target: "*", Mode: mode, MCPScopes: []string{scope}, AgentTTL: time.Hour, MCPTTL: time.Hour})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return d
-	}
-	grant := func(d Detail) (SuperStatus, error) {
-		return s.ChangeSuper(SuperChange{Action: "grant", Fingerprint: key.Fingerprint, Channel: d.Name, MCPRevision: d.MCPRevision})
-	}
-	old := issue("ops", proto.ModeRestricted, "exec:restricted")
-	if _, err := s.Delete("ops", func(string) {}); err != nil {
-		t.Fatal(err)
-	}
-	ops := issue("ops", proto.ModeFull, "exec:full")
-	if _, err := grant(old); !errors.Is(err, ErrSuperChanged) {
-		t.Fatalf("recreated channel: %v", err)
-	}
-	current, err := s.Change("ops", MCP, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := grant(ops); !errors.Is(err, ErrSuperChanged) {
-		t.Fatalf("rotated credential: %v", err)
-	}
-	first, err := grant(current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withdraw := SuperChange{Action: "withdraw", Fingerprint: key.Fingerprint, GrantID: first.GrantID}
-	if _, err := s.ChangeSuper(withdraw); err != nil {
-		t.Fatal(err)
-	}
-	second, err := grant(issue("dev", proto.ModeFull, "exec:full"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ChangeSuper(withdraw); !errors.Is(err, ErrSuperChanged) || s.SuperStatus().GrantID != second.GrantID {
-		t.Fatalf("stale withdrawal changed the new grant: %v", err)
 	}
 }
