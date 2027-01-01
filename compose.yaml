@@ -1,0 +1,31 @@
+services:
+  hub:
+    build:
+      context: ./bin/compose
+      dockerfile: ../../deploy/Dockerfile.hub
+    restart: unless-stopped
+    user: "${REVMCP_USER:?Set REVMCP_USER to uid:gid in .env}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:8087:8087"
+    command: ["serve", "--config", "/data/config.yaml", "--listen", "0.0.0.0:8087"]
+    environment:
+      REVMCP_SIGNING_SECRET: ${REVMCP_SIGNING_SECRET:?}
+      REVMCP_MCP_SIGNING_SECRET: ${REVMCP_MCP_SIGNING_SECRET:?}
+      REVMCP_ADMIN_TOKEN_SHA256: ${REVMCP_ADMIN_TOKEN_SHA256:?}
+    volumes:
+      - type: bind
+        source: ./.revmcp/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config.yaml
+        target: /data/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local

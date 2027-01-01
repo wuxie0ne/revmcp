@@ -26,3 +26,6 @@ revmcp-tokens.json.lock
 # Embedded console
 /web/node_modules/
 /hub/internal/console/dist/
+
+# Local Compose state and rollback files
+/.revmcp/

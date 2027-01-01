@@ -1,0 +1,3 @@
+FROM scratch
+COPY revmcp-hub /revmcp-hub
+ENTRYPOINT ["/revmcp-hub"]

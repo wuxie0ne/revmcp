@@ -13,6 +13,8 @@ revmcp 是一个面向 Linux 运维和临时开发测试的反向 MCP 网关。�
 
 > **升级提示**　本分支从 RPC 2 开始协商协议。v0.2.x 的 Hub 和 Agent 无法与新版本混用，首次升级请[一起更换两端](docs/operations.md#版本兼容与升级)。以下 Web 步骤需要包含管理台的新构建。
 
+长期运行 Hub 可使用 [Docker Compose 部署与更新](docs/operations.md#docker-compose-部署与更新)，默认只发布到本机 `127.0.0.1:8087`。
+
 ## 本机试用
 
 以下示例在 **Linux amd64** 上用 Bash 启动一个只读目标。在 Linux arm64 上使用源码构建时，将下文的 Hub 和 Agent 可执行文件分别换成 `./bin/revmcp-hub-linux-arm64` 和 `./bin/revmcp-agent-linux-arm64`。

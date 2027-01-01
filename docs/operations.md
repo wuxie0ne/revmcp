@@ -24,6 +24,28 @@ Hub 启动时读取两把签名密钥和 `management.admin_token_sha256` 指定�
 
 模板的 `audit_log_path: "-"` 将 JSONL 审计写入标准错误。需要单独保存时设为可写的日志文件路径。管理员原始凭证只需提供给管理终端，Agent 和 MCP 客户端各自只需一枚渠道凭证。
 
+### Docker Compose 部署与更新
+
+[Compose 配置](../compose.yaml) 在 Linux amd64 或 arm64 主机上运行一个 Hub。先安装 Docker Compose 和[源码构建工具链](development.md#构建与验证)。从仓库根目录操作。首次部署时完成以下准备，已有部署保留原密钥和渠道状态。
+
+1. 从模板创建 `config.yaml`，使用单端口，管理地址改为 `http://127.0.0.1:8087`。保留 `tokens.state_path: "./revmcp-tokens.json"` 和标准错误审计输出。Compose 在容器内覆盖监听地址，宿主机只发布 `127.0.0.1:8087`。
+2. 将上文的两把签名密钥、管理员摘要和 `REVMCP_USER` 写入权限为 0600 的 `.env`。运行 `id -u` 和 `id -g` 获取状态目录所有者的数字 UID、GID，按 `REVMCP_USER=1000:1000` 格式填写。管理员令牌原值只供管理终端使用。排查配置时使用 `docker compose config --quiet`，避免把密钥输出到终端。
+3. 用上述账号执行 `install -d -m 700 .revmcp .revmcp/data`。从旧服务迁移时先备份旧程序，停止旧服务，复制最新渠道状态到 `.revmcp/data/revmcp-tokens.json`，核对所有者及 0600 权限。不要单独挂载 JSON 文件，Hub 会在同目录创建临时文件并原子替换。
+
+首次启动或更新到当前 Git 提交时执行以下命令。更新源码时先检查本地改动，再执行 `git pull --ff-only`。
+
+```bash
+./scripts/build-compose.sh &&
+  DOCKER_BUILDKIT=1 docker compose up -d --build hub
+docker compose ps
+curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8087/healthz
+docker compose exec -T hub /revmcp-hub --version
+```
+
+[构建脚本](../scripts/build-compose.sh) 取当前 `HEAD` 的源码编译 Hub 和内嵌管理台，忽略未提交的源码修改。Docker 只打包 `bin/compose/` 下的可执行文件，单独执行 `docker compose up -d --build` 不会重新编译源码。容器由 Docker 按 `unless-stopped` 策略重启。核对管理台中的渠道和在线主机后，停用旧服务的自启动。新版文件传输需同步更新 Agent。
+
+备份 `config.yaml`、`.env` 和 `.revmcp/data/`。切换后以挂载目录中的状态为准。回退前停止容器，核对旧版本的状态兼容性，将最新状态同步回旧配置指定的位置，再启动旧程序，避免恢复已吊销的凭证。
+
 ### 启动前检查
 
 更新程序或调整配置后，先用准备启动的同一个 Hub 读取配置。

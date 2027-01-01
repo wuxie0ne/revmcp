@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [部署](operations.md) · [MCP 工具](tools.md)
 
+[Compose 部署](operations.md#docker-compose-部署与更新)沿用单 Hub 进程和单端口路由。容器以非特权账号运行，根文件系统只读，配置只读挂载，渠道状态目录可写。宿主机反代连接回环端口。
+
 ## 1. 连接方向与模块职责
 
 跨主机部署的端口与连接方向见[部署架构图](assets/architecture.svg)。下图省略 TLS 反向代理，展示 `fleet` 渠道中一次查询的消息顺序。Agent 主动建连后，Hub 通过同一条隧道向它发送 RPC。

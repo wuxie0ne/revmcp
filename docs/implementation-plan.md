@@ -103,3 +103,8 @@
 - 聚合端点提供 8 个工具，单机端点提供 7 个。三个只读视图通过 `diagnose` 分派，旧名称及审计字段见[迁移说明](operations.md#诊断工具迁移)。MCP 指令引导模型在陌生环境中先做精确、成本可控的探查，按证据扩展范围。
 - [工具测试](../hub/internal/mcpserver/server_test.go)覆盖两种端点的工具数量、上传与下载参数隔离、会话预算透传和审计。[检索测试](../agent/internal/fsread/fsread_test.go)覆盖超长行、提前停止、扫描上限和取消。[会话测试](../agent/internal/executor/session_test.go)覆盖恰好达到预算、长行与长脚本双向读写、排队超时和阻塞写入时终止。
 - Linux arm64 本地通过 `make test vet lint build verify-static test-e2e test-web`，持久会话回归用例另以 `-race -count=3` 通过。Web 格式、文档本地链接、Shell 示例语法与 `git diff --check` 检查通过。amd64 完成构建和 Agent 静态检查，未在该架构原生运行。
+
+### Hub 的 Docker Compose 部署
+
+- [部署与更新](operations.md#docker-compose-部署与更新)使用已提交源码和本机工具链编译，镜像仅打包 Hub。Linux arm64 通过 Compose 配置校验、容器内 Hub 配置检查、临时凭证和随机回环端口下的健康与管理台检查。实际迁移后核对渠道状态、Agent 重连、反代健康检查和旧服务自启动状态。
+- 通过 `make test vet lint build verify-static test-e2e test-web`，amd64 仅做构建和静态检查。未执行宿主机重启测试。
