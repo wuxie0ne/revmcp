@@ -119,7 +119,7 @@ func TestManagedChannelLifecycle(t *testing.T) {
 			args = append(args, "--target-id", target)
 		}
 		command := exec.Command(agentBin, append(args, flags...)...)
-		command.Env = append(os.Environ(), "REVMCP_ENROLL_TOKEN="+value)
+		command.Env = append(os.Environ(), "REVMCP_TRANSFER_DIR="+filepath.Join(t.TempDir(), "state"), "REVMCP_ENROLL_TOKEN="+value)
 		log := &syncBuffer{}
 		command.Stderr = log
 		if err := command.Start(); err != nil {
@@ -187,7 +187,7 @@ func TestManagedChannelLifecycle(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(result, "channel-a-marker") || strings.Contains(result, "channel-b-marker") {
 		t.Fatal("aggregate discovery crossed channels")
 	}
-	status, result = call("/mcp/node-2", b.Bearer, "get_system_info", map[string]any{})
+	status, result = call("/mcp/node-2", b.Bearer, "diagnose", map[string]any{"view": "system"})
 	if status != http.StatusOK || !strings.Contains(result, "offline") {
 		t.Fatal("single-target endpoint crossed channels")
 	}

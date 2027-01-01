@@ -144,6 +144,19 @@ func main() {
 		NoDefaultDeny: noDefaultDeny,
 	})
 
+	var stateDir string
+	if mode == proto.ModeFull {
+		stateDir = os.Getenv("REVMCP_TRANSFER_DIR")
+		if stateDir == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				stateDir = filepath.Join(home, ".local/state/revmcp", proto.FileSHA256([]byte(hubURL + "|" + targetID))[:24])
+			}
+		}
+	}
+	transfers, stateErr := fsread.NewTransfers(ctx, fileReader, stateDir)
+	if stateErr != nil || mode == proto.ModeFull && stateDir == "" {
+		logger.Warn("uploads disabled: private transfer state directory unavailable")
+	}
 	var remoteSelfDestruct atomic.Bool
 	var client *tunnel.Client
 
@@ -215,7 +228,7 @@ func main() {
 			if err := json.Unmarshal(req.Params, &p); err != nil {
 				return nil, &proto.RPCError{Code: proto.ErrCodeInvalidArgument, Message: err.Error()}
 			}
-			res, err := fileReader.Grep(p)
+			res, err := fileReader.Grep(rpcCtx, p)
 			if err != nil {
 				code := proto.ErrCodeInternal
 				if errors.Is(err, os.ErrNotExist) {
@@ -229,20 +242,8 @@ func main() {
 			}
 			return res, nil
 
-		case proto.MethodFSDownload:
-			var p proto.FSDownloadRequest
-			if err := json.Unmarshal(req.Params, &p); err != nil {
-				return nil, &proto.RPCError{Code: proto.ErrCodeInvalidArgument, Message: err.Error()}
-			}
-			res, err := fileReader.Download(rpcCtx, p.Path)
-			return res, transferRPCError(err)
-
-		case proto.MethodFSUpload:
-			var p proto.FSUploadRequest
-			if err := json.Unmarshal(req.Params, &p); err != nil {
-				return nil, &proto.RPCError{Code: proto.ErrCodeInvalidArgument, Message: err.Error()}
-			}
-			res, err := fileReader.Upload(rpcCtx, p, req.Data)
+		case proto.MethodFSDownload, proto.MethodFSUpload:
+			res, err := transfers.Handle(rpcCtx, req)
 			return res, transferRPCError(err)
 
 		case proto.MethodCmdExec:
@@ -377,7 +378,13 @@ func transferRPCError(err error) *proto.RPCError {
 	switch {
 	case errors.Is(err, fsread.ErrPathDenied):
 		code = proto.ErrCodePolicyDenied
-	case errors.Is(err, fsread.ErrInvalidPath), errors.Is(err, os.ErrExist):
+	case errors.Is(err, os.ErrExist), errors.Is(err, proto.ErrConflict):
+		code = "CONFLICT"
+	case errors.Is(err, proto.ErrDigest):
+		code = "DIGEST"
+	case errors.Is(err, proto.ErrBusy):
+		code = "BUSY"
+	case errors.Is(err, fsread.ErrInvalidPath):
 		code = proto.ErrCodeInvalidArgument
 	case errors.Is(err, os.ErrNotExist):
 		code = proto.ErrCodeNotFound

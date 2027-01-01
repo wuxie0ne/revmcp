@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -60,11 +62,23 @@ func NewServer(store *channel.Store, reg *registry.Registry, audit *policy.Audit
 // and keeps the tunnel registered until the session closes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token := extractBearer(r.Header.Get("Authorization"))
-	if _, _, err := s.channels.Verify(token, channel.Agent); err != nil {
+	record, _, err := s.channels.Verify(token, channel.Agent)
+	if err != nil {
 		http.Error(w, "unauthorized enrollment token", http.StatusUnauthorized)
 		return
 	}
 
+	var control *sessionCaller
+	if key := r.Header.Get("Revmcp-File-Session"); key != "" {
+		entry, ok := s.registry.GetIn(record.ID, r.Header.Get("Revmcp-Target"))
+		if ok {
+			control, _ = entry.Caller.(*sessionCaller)
+		}
+		if control == nil || subtle.ConstantTimeCompare([]byte(key), []byte(control.fileKey)) != 1 {
+			http.Error(w, "invalid file session", http.StatusForbidden)
+			return
+		}
+	}
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Non-browser agent clients do not send Origin headers.
 	})
@@ -92,6 +106,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if control != nil {
+		defer connCancel()
+		defer func() { _ = session.Close(); _ = wsConn.CloseNow() }()
+		control.attachFiles(session)
+		return
+	}
 	caller := newSessionCaller(session, connCancel, wsConn, s.maxInflight)
 	entry, channelID, err := s.handleRegister(session, caller, token)
 	if err != nil {
@@ -168,9 +188,12 @@ func (s *Server) handleRegister(session *yamux.Session, caller *sessionCaller, t
 		return nil, "", err
 	}
 
+	if regReq.Agent.FileTransferVersion == proto.FileTransferVersion {
+		caller.fileKey = proto.RandomID()
+	}
 	regReq.Agent.NegotiatedProtocol = selected
 	reply := func() error {
-		result, err := json.Marshal(proto.RegisterResponse{Accepted: true, HubVersion: s.hubVersion, Protocol: proto.SupportedVersions(), Selected: selected})
+		result, err := json.Marshal(proto.RegisterResponse{FileSession: caller.fileKey, Accepted: true, HubVersion: s.hubVersion, Protocol: proto.SupportedVersions(), Selected: selected})
 		if err != nil {
 			return err
 		}
@@ -250,14 +273,19 @@ func (s *Server) auditRegistration(channelID, targetID, decision, reason string,
 }
 
 type sessionCaller struct {
-	session    *yamux.Session
-	connCancel context.CancelFunc
-	wsConn     *websocket.Conn
-	sem        chan struct{}
+	fileKey     string
+	fileMu      sync.Mutex
+	fileSession *yamux.Session
+	fileReady   chan struct{}
+	files       chan struct{}
+	session     *yamux.Session
+	connCancel  context.CancelFunc
+	wsConn      *websocket.Conn
+	sem         chan struct{}
 }
 
 func newSessionCaller(session *yamux.Session, connCancel context.CancelFunc, wsConn *websocket.Conn, maxInflight int) *sessionCaller {
-	return &sessionCaller{
+	return &sessionCaller{fileReady: make(chan struct{}), files: make(chan struct{}, max(1, min(4, maxInflight-1))),
 		session:    session,
 		connCancel: connCancel,
 		wsConn:     wsConn,
@@ -265,8 +293,63 @@ func newSessionCaller(session *yamux.Session, connCancel context.CancelFunc, wsC
 	}
 }
 
+// The data socket is a child of this registration. Losing it must never
+// terminate a diagnostic RPC or replace the registered target.
+func (c *sessionCaller) attachFiles(s *yamux.Session) {
+	c.fileMu.Lock()
+	if c.fileSession != nil {
+		c.fileMu.Unlock()
+		return
+	}
+	c.fileSession = s
+	close(c.fileReady)
+	c.fileMu.Unlock()
+	select {
+	case <-s.CloseChan():
+	case <-c.session.CloseChan():
+	}
+	c.fileMu.Lock()
+	c.fileSession = nil
+	c.fileReady = make(chan struct{})
+	c.fileMu.Unlock()
+}
+func (c *sessionCaller) dataSession(ctx context.Context) (*yamux.Session, error) {
+	c.fileMu.Lock()
+	ready := c.fileReady
+	c.fileMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.session.CloseChan():
+		return nil, io.EOF
+	case <-time.After(30 * time.Second):
+		return nil, context.DeadlineExceeded
+	case <-ready:
+		c.fileMu.Lock()
+		defer c.fileMu.Unlock()
+		if c.fileSession == nil {
+			return nil, io.EOF
+		}
+		return c.fileSession, nil
+	}
+}
+
 // Call executes one RPC on a dedicated yamux stream and closes the stream immediately on ctx.Done().
 func (c *sessionCaller) Call(ctx context.Context, method string, params any, resultDst any) error {
+	session := c.session
+	if _, ok := params.(proto.FileRequest); ok {
+		select {
+		case c.files <- struct{}{}:
+			defer func() { <-c.files }()
+		default:
+			return proto.ErrBusy
+		}
+		var err error
+		session, err = c.dataSession(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	select {
 	case c.sem <- struct{}{}:
 		defer func() { <-c.sem }()
@@ -274,7 +357,7 @@ func (c *sessionCaller) Call(ctx context.Context, method string, params any, res
 		return ctx.Err()
 	}
 
-	stream, err := c.session.OpenStream()
+	stream, err := session.OpenStream()
 	if err != nil {
 		return fmt.Errorf("tunnel: open stream: %w", err)
 	}
@@ -319,18 +402,29 @@ func (c *sessionCaller) Call(ctx context.Context, method string, params any, res
 		return fmt.Errorf("tunnel: write request: %w", err)
 	}
 
-	if upload, ok := params.(proto.FileUpload); ok {
-		if err := proto.WriteFilePayload(stream, upload.Data); err != nil {
-			return err
-		}
-	}
-
 	var resp proto.Response
 	if err := proto.ReadFrame(stream, &resp); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("tunnel: read response: %w", err)
+	}
+	if f, ok := params.(proto.FileRequest); ok && resp.Error == nil {
+		if (f.Exchange == nil) != (resp.Ready == nil) || resp.ID != req.ID {
+			return fmt.Errorf("invalid transfer handshake")
+		}
+		if f.Exchange != nil {
+			if err := f.Exchange(stream, *resp.Ready); err != nil {
+				return err
+			}
+			resp = proto.Response{}
+			if err := proto.ReadFrame(stream, &resp); err != nil {
+				return err
+			}
+			if resp.Ready != nil || resp.ID != req.ID {
+				return fmt.Errorf("invalid transfer receipt")
+			}
+		}
 	}
 	if resp.Error != nil {
 		return resp.Error
@@ -340,20 +434,6 @@ func (c *sessionCaller) Call(ctx context.Context, method string, params any, res
 			return fmt.Errorf("tunnel: unmarshal result: %w", err)
 		}
 	}
-	if download, ok := resultDst.(*proto.FileDownload); ok {
-		if err := download.Validate(); err != nil {
-			return err
-		}
-		data, err := proto.ReadFilePayload(stream, download.WireSize)
-		if err != nil {
-			return err
-		}
-		if _, err := proto.DecodeFilePayload(download.FileTransferResult, data); err != nil {
-			return err
-		}
-		download.Data = data
-	}
-
 	return nil
 }
 

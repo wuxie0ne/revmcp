@@ -31,7 +31,7 @@ import {
   date,
   modes,
 } from './api'
-import { upload, download } from './files'
+import { upload, download, canStreamDownload } from './files'
 import { readOutput, type Output } from './output'
 import Modal from './Modal.vue'
 import Diagnostics from './Diagnostics.vue'
@@ -147,7 +147,10 @@ async function run(action?: 'upload' | 'download') {
   const target = selected.value
   const ctl = new AbortController()
   current = ctl
-  const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(140000)])
+  const signal = AbortSignal.any([
+    ctl.signal,
+    AbortSignal.timeout(tab.value === '文件传输' ? 3600000 : 140000),
+  ])
   output.value = undefined
   showRaw.value = false
   error.value = collected.value = ''
@@ -167,11 +170,12 @@ async function run(action?: 'upload' | 'download') {
         args: object = {}
       switch (tab.value) {
         case '进程':
-          name = 'list_processes'
-          args = { limit: 20, filter: filter.value }
+          name = 'diagnose'
+          args = { view: 'processes', limit: 20, filter: filter.value }
           break
         case '监听端口':
-          name = 'list_listening_ports'
+          name = 'diagnose'
+          args = { view: 'ports' }
           break
         case '日志':
           if (!logPath.value.startsWith('/')) throw new Error('请填写日志绝对路径')
@@ -191,7 +195,8 @@ async function run(action?: 'upload' | 'download') {
           }
           break
         default:
-          name = 'get_system_info'
+          name = 'diagnose'
+          args = { view: 'system' }
       }
       result = readOutput(target.target_id, name, await props.client.tool(target, name, args, signal))
     }
@@ -330,7 +335,10 @@ async function run(action?: 'upload' | 'download') {
           下载文件
         </button>
       </div>
-      <small>每次传输一个文件，最大 10 MB。上传和下载均核对文件大小及 SHA-256。</small>
+      <small>
+        上传上限 100 MB，下载上限
+        {{ canStreamDownload ? '100 MB' : '10 MB（内存暂存，更大文件请用 CLI）' }}。传输后核对大小及 SHA-256。
+      </small>
       <template v-if="canUpload">
         <div class="row upload-title">
           <Upload />

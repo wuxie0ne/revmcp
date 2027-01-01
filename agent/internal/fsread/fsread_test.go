@@ -1,6 +1,7 @@
 package fsread
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -126,5 +127,37 @@ func TestPathPolicyDenyAllowAndSymlink(t *testing.T) {
 	noDefault := NewReader(Policy{NoDefaultDeny: true})
 	if err := noDefault.checkPathPolicy("/etc/shadow"); err != nil {
 		t.Fatalf("expected NoDefaultDeny to allow policy check, got: %v", err)
+	}
+}
+
+func TestGrepScanLimits(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "log")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := proto.FSGrepRequest{Path: p, Pattern: "hit", MaxBytes: 128 << 10}
+	write("hit" + strings.Repeat("x", 3*maxScanLineBytes) + "hit\r\nhit\r\nhit")
+	res, err := Grep(req)
+	if err != nil || !res.ScanLimited || !res.Truncated || len(res.Matches) != 3 || len(res.Matches[0].Line) != maxScanLineBytes || res.Matches[1].Line != "hit" || res.Matches[2].LineNumber != 3 {
+		t.Fatalf("long line handling: %v", err)
+	}
+	write("hit\n" + strings.Repeat("x", maxScanLineBytes+1))
+	req.MaxMatches = 1
+	res, err = Grep(req)
+	if err != nil || !res.Truncated || res.ScanLimited || len(res.Matches) != 1 {
+		t.Fatalf("did not stop at match limit: %+v %v", res, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := NewReader(DefaultPolicy()).Grep(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	write(strings.Repeat(strings.Repeat("x", 4095)+"\n", maxScanBytes/4096) + "hit")
+	res, err = Grep(req)
+	if err != nil || !res.Truncated || !res.ScanLimited || len(res.Matches) != 0 {
+		t.Fatalf("scan budget: %+v %v", res, err)
 	}
 }

@@ -162,3 +162,48 @@ func TestSessionTimeoutKillsProcessGroupNoOrphans(t *testing.T) {
 	}
 	t.Fatalf("orphan child process %d still alive after session timeout", childPID)
 }
+
+func TestSessionOutputBudgetAndBlockedPipes(t *testing.T) {
+	t.Parallel()
+	pool := NewSessionPool(SessionConfig{})
+	defer pool.CloseAll()
+	opened, err := pool.Open(context.Background(), proto.SessionOpenRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context, cmd string) (*proto.CmdExecResult, error) {
+		return pool.Exec(ctx, proto.SessionExecRequest{SessionID: opened.SessionID, Command: cmd, MaxBytes: 256, TimeoutSec: 5})
+	}
+	ctx := context.Background()
+	for _, output := range []string{"", "a\n\n", strings.Repeat("x", 256)} {
+		res, err := run(ctx, "printf '%s' '"+output+"'")
+		if err != nil || res.Output != output || res.Truncated || res.Dropped != 0 {
+			t.Fatalf("budget: %+v %v", res, err)
+		}
+	}
+	// Both stdout and the remaining script exceed pipe capacity.
+	padding := "\n#" + strings.Repeat("x", 256<<10) + "\n:"
+	res, err := run(ctx, "head -c 262144 /dev/zero"+padding)
+	if err != nil || res.ExitCode != 0 || res.Dropped != 262144-256 {
+		t.Fatalf("duplex: %+v %v", res, err)
+	}
+	sess := pool.sessions[opened.SessionID]
+	sess.execSlot <- struct{}{}
+	queued, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	_, err = run(queued, "exit")
+	<-sess.execSlot
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued command: %v", err)
+	}
+	res, err = run(ctx, "echo alive")
+	if err != nil || res.Output != "alive\n" {
+		t.Fatalf("after queue timeout: %+v %v", res, err)
+	}
+	blocked, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	res, err = run(blocked, "sleep 10"+padding)
+	if err != nil || !res.TimedOut || pool.ActiveCount() != 0 || res.DurationMS > 3000 {
+		t.Fatalf("blocked write: %+v %v", res, err)
+	}
+}

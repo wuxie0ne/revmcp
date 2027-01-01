@@ -15,7 +15,7 @@ sequenceDiagram
     H-->>A: 101 切换到 WebSocket
     A->>H: 首条流发送 agent.register
     H-->>A: 确认注册
-    C->>H: POST /mcp 调用 get_system_info，目标 open-1
+    C->>H: POST /mcp 调用 diagnose (view=system)，目标 open-1
     H->>H: 校验 mcp_bearer、read 权限和目标规则
     H->>A: 复用隧道，在新流上发送 sys.info
     A-->>H: 返回系统信息
@@ -55,7 +55,7 @@ Hub 按 `(channel_id, target_id)` 查找在线连接。同一渠道中，`/mcp` 
 3. **保活配置**：`yamux.Config` 开启 `EnableKeepAlive: true`、`KeepAliveInterval: 10 * time.Second`、`ConnectionWriteTimeout: 15 * time.Second`，并将 `LogOutput` 重定向至 `io.Discard`（避免正常关闭刷屏）。
 
 ### 级联取消机制
-- 每条 `yamux.Stream` 承载一次独立 RPC（1 Request + 1 Response）。
+- 每条 `yamux.Stream` 承载一次独立 RPC。普通 RPC 一问一答，文件数据 RPC 增加接收就绪帧和有界二进制块。
 - Web 使用 MCP 2026-07-28 的单次无状态 POST，发送协议头、工具名和请求元数据。SDK 开启 `PropagateRequestCancellation`，浏览器中止 HTTP 请求时取消工具 Context。旧 MCP 客户端的取消语义由所用北向协议决定。
 - Hub 在 `ctx.Done()` 时立即调用 `stream.Close()`；
 - Agent 端 RPC 分发器在读完请求帧和上传字节后启动轻量 watcher goroutine 监听该 `stream` 的 `EOF`/重置事件，一旦对端关闭流立即 `cancel()` 当前 handler 的 `context`，触发 `syscall.Kill(-pid, syscall.SIGKILL)` 查杀进程组。
@@ -71,15 +71,16 @@ Hub 按 `(channel_id, target_id)` 查找在线连接。同一渠道中，`/mcp` 
 - 单帧最大上限：`2 MiB`（`proto.MaxFrameSize`），超限立即拒绝以防 OOM。
 - `Response` 使用结构化 `RPCError{Code, Message, Retryable}`，便于 Hub 准确映射为 MCP Tool 错误与审计决策。
 - 注册元数据 `file_transfer_version` 表示 Agent 支持的文件协议版本。Hub 在发起文件 RPC 前检查版本，既有诊断和命令 RPC 独立可用。
-- `fs.upload` 请求帧包含路径、覆盖策略、原始大小 `size`、摘要 `sha256`、编码 `encoding` 和编码后大小 `wire_size`。请求帧之后传 `wire_size` 字节，响应为 JSON 帧。`fs.download` 在成功响应帧中声明同样的文件元数据，之后传编码后的字节。
-- 文件编码为 `identity` 或 `gzip`，发送方仅在 gzip 更小时使用它。声明的原始大小与编码后大小均不得超过 10,000,000 字节，解压输出限制在声明大小加一个探测字节，确认原始长度和 SHA-256 后方可落盘。JSON 帧继续使用 2 MiB 上限。
+- 文件协议 v3 使用独立的 WebSocket 和 yamux 会话。Hub 在注册成功时为本次连接生成随机绑定值。Agent 通过原地址再次出站连接，带有效注册凭证、目标 ID 和绑定值。Hub 校验渠道、目标及本次控制连接，拒绝重复绑定。控制连接关闭会结束数据会话。数据会话独立退避重连，仅处理文件 RPC。
+- 文件 RPC 请求含操作、传输 ID、路径、长度和所需摘要。接收就绪后按每块最多 256 KiB 原始字节传输。块头为 4 字节大端编码长度。等于预期原始块长时为原文，更短时是单个 gzip 成员。拒绝超长、解压长度不符和尾随数据。HTTP 传原始字节，单文件最多 100,000,000 字节。
+- Hub 上传时在 HTTP EOF 和摘要均通过后发送摘要确认帧。Agent 缺失确认时不得发布。下载以 Agent 终态回执结束，Hub 保留最后一个字节直到流摘要一致。
 
 ### Hub 与 Agent 版本协商
 
 `proto/protocol.go` 是南向协议范围的唯一来源。发布版本只用于展示，接口选择不依赖字符串排序。首次协商基线为 RPC 2，两个端点目前均实现范围 [2, 2]。注册示例如下，省略外层帧和部分主机元数据。
 
 ```json
-{"protocol":{"min":2,"max":2},"agent":{"target_id":"app-01","mode":"readonly","version":"dev","file_transfer_version":2}}
+{"protocol":{"min":2,"max":2},"agent":{"target_id":"app-01","mode":"readonly","version":"dev","file_transfer_version":3}}
 ```
 
 ```json
@@ -127,12 +128,19 @@ Hub 先验证两个区间均为正整数闭区间且交集非空，选取交集�
 
 ### 诊断输出预算
 
-- 聚合和单目标端点的 `exec_command`、`grep_file` 均接收可选的 `max_bytes`，Hub 将其透传到现有 RPC。与 `read_file` 一样，省略或传入非正数使用 32 KiB，上限 128 KiB。`exec_command` 捕获首尾输出，正数下限为 256 字节。`grep_file` 的预算按匹配行文本字节数计算，并同时受 `max_matches` 约束。截断标记与 MCP 序列化开销单独计算。
-- `exec_command` 的首个文本块保留现有 `remote_output` 和退出码，附加文本块提供 `duration_ms`、`timed_out`、`dropped_bytes` 以及适用的截断提示。`read_file` 截断时按分块或尾部模式提示继续读取的方法。
+- `diagnose` 按 `view` 仅派发一次原有只读 RPC，审计记录选中的视图。仅进程视图接受筛选和数量限制。
+- Agent 的 `grep_file` 使用固定缓冲，分段跳过超长行的剩余部分，每段检查取消。最多扫描 32 MiB，额外探测一个字节判断是否到达文件末尾。超限或单行超过 64 KiB 时设置 `scan_limited` 和 `truncated`。达到匹配数量或字节预算时只检查是否还有数据，不继续寻找下一次匹配。
+
+- 聚合和单目标端点的 `exec_command`、`shell_session` 的 `run`、`grep_file` 均接收可选的 `max_bytes`，Hub 将其透传到现有 RPC。与 `read_file` 一样，省略或传入非正数使用 32 KiB，上限 128 KiB。`exec_command` 捕获首尾输出，正数下限为 256 字节。`grep_file` 的预算按匹配行文本字节数计算，并同时受 `max_matches` 约束。截断标记与 MCP 序列化开销单独计算。
+- 持久会话按请求串行执行，排队时间计入超时。排队时取消不会执行命令。运行期间并行写入脚本和分段读取输出，取消会终止进程组。内部结束标记及分隔换行不占用输出预算。
+- `exec_command` 和 `shell_session` 的 `run` 的首个文本块保留现有 `remote_output` 和退出码，附加文本块提供 `duration_ms`、`timed_out`、`dropped_bytes` 以及适用的截断提示。`read_file` 截断时按分块或尾部模式提示继续读取的方法。
 
 ### 单文件传输
 
-- MCP 工具 `file` 以 `action=download|upload` 区分操作，JSON 用 Base64 表示编码后的文件字节。Hub 校验文件元数据与内容，保留 `remote_output` 边界，HTTP 请求体上限 14 MiB。`read_file` 保持原有有限文本读取路径。
+- `prepare_upload` 和 `prepare_download` 仅准备传输。MCP 请求体上限 1 MiB。文件使用同源 `/transfer/{id}`，见[文件接口](tools.md#直接使用-mcp-和-http)。Hub 只存任务和短期回执，不存文件。每张票最长 300 秒，受 MCP 凭证到期时间约束。普通任务只能消费一次数据操作。新票使旧票失效，不中断已获准的流。主动撤权在请求入口、传输中和上传确认前检查。以目标硬链接或原子重命名成功为发布点。
+- 可恢复上传按 8 MB 段独立校验，重复段只验证，不改写已确认内容。最终按序复读暂存文件。可恢复下载固定文件描述符，预读摘要作为强 ETag，前后检查文件身份与时间。此方式不能保证源文件原地改写时的快照一致性。普通下载先流式接收再查回执。两种方式均需在本地验证最终摘要。
+- 单 Hub 内存任务表最多 4096 项。Agent 同时最多 4 路文件操作、32 个未完成暂存或可恢复下载、400 MB 预留上传空间，含回执最多 512 项。Hub 在共享并发上限大于 1 时至少预留一个非文件 RPC 名额。数据连接等待 30 秒，传输空闲 90 秒，预读和提交阶段 120 秒，总时限 60 分钟。进程内空闲任务约 15 分钟清理，终态回执保留 5 分钟。
+- Agent 在[私有状态目录](operations.md#文件协议-v3-升级)登记随机暂存名、父目录和文件身份。未完成文件不能通过文件工具读取。启动后只清理私有可信目录中经身份复核的孤儿文件。发布前同步临时文件，发布后同步父目录。目录同步失败返回已发布且持久性未知。
 - 下载需要 `read`。上传需要 `exec:full` 或 `exec:session`，Hub 与 Agent 都校验 `full` 模式。上传执行敏感路径和自定义拒绝规则，并通过目录描述符逐级打开路径，拒绝符号链接。
 - 上传在同一目录暂存并同步原始内容，在目标路径原子发布。默认使用链接确保目标已存在时失败。显式覆盖使用原子重命名。内容和凭证原值不进入审计。
 - 已保存的 v0.2.0 渠道允许载入已退役的 `file:upload` Scope，以保留凭证和其他现有权限。此 Scope 无工具授权，新签发及配置预设拒绝该值。使用新 Scope 的渠道完成切换后，可删除旧渠道和对应记录。

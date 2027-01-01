@@ -89,3 +89,17 @@
 - Linux arm64 通过 `make test vet lint build verify-static test-e2e test-web` 和前端格式检查。QEMU 模拟 amd64 Hub、原生 arm64 Agent 通过端到端及 MCP 测试，未在原生 amd64 上验证。
 - 在临时状态中复现旧页面向同名重建渠道误授权限、撤销其他渠道新授权的问题。修复后，状态测试覆盖渠道重建、MCP 凭证轮换、授权过期及跨渠道撤销冲突。MCP 测试验证命令、上传与 Shell 在授权前、授权中和撤销后的访问结果。
 - 两组 Chromium 测试均在同一渠道撤销并重新授权，确认旧窗口提交返回 `409`、新授权保持有效，重新打开后可正常撤销。按授权 ID 核对审计中的渠道 ID、执行 Scope 和截止时间。本轮 Linux arm64 通过 `make test vet lint build verify-static test-e2e test-web`、前端格式和文档链接检查。
+
+### 文件协议 v3 与 HTTPS 数据传输
+
+- [接口与客户端](tools.md#单文件传输)和[部署说明](operations.md#文件协议-v3-升级)取代 Phase 5 的旧内联文件接口。单文件上限 100,000,000 字节。票据最长 5 分钟，受签发凭证到期时间约束。回执从完成时另计 5 分钟。
+- [协议测试](../proto/transfer_test.go)覆盖块边界、不可压缩内容、短读和解压越界。[Agent 测试](../agent/internal/fsread/transfer_test.go)验证取消、缺失提交确认、登记恢复和同名文件保护。[Hub 测试](../hub/internal/mcpserver/transfer_test.go)覆盖长短凭证、过期、撤权和重放。[真实 Agent 测试](../hub/internal/e2e/transfer_test.go)覆盖乱序分段、重复提交、换票、范围、取消和空文件。
+- Linux arm64 本地隔离实例的 CLI 以单路和四路分别往返 100,000,000 字节随机文件，逐份核对 SHA-256。通过回环 TCP 代理分别中断上传与下载数据连接，双路 CLI 重试后与 17,000,000 字节源文件逐字节一致。
+- 单连接在模拟 1 Mbps 单路上传和下载时，诊断 P95 分别为 2,071 与 2,047 毫秒，超过 500 毫秒增幅门槛。改用同端口的独立数据 WebSocket 后，同一条件下分别为 46 与 45 毫秒。详见[验收记录](file-transfer-review.md)。
+- 最终构建通过 `make test vet lint build verify-static test-e2e test-web`、Web 格式检查、文档链接与 Bash 示例语法检查、`git diff --check`。在临时私有目录完成分段写入后强杀测试 Agent，重启后确认暂存和登记已回收且目标未发布。实际签发票据返回 300 秒。原生运行架构为 Linux arm64，amd64 只做构建和静态检查。未在真实跨境网络、生产反代或原生 amd64 环境验证。
+
+### MCP 诊断工具精简与执行成本
+
+- 聚合端点提供 8 个工具，单机端点提供 7 个。三个只读视图通过 `diagnose` 分派，旧名称及审计字段见[迁移说明](operations.md#诊断工具迁移)。MCP 指令引导模型在陌生环境中先做精确、成本可控的探查，按证据扩展范围。
+- [工具测试](../hub/internal/mcpserver/server_test.go)覆盖两种端点的工具数量、上传与下载参数隔离、会话预算透传和审计。[检索测试](../agent/internal/fsread/fsread_test.go)覆盖超长行、提前停止、扫描上限和取消。[会话测试](../agent/internal/executor/session_test.go)覆盖恰好达到预算、长行与长脚本双向读写、排队超时和阻塞写入时终止。
+- Linux arm64 本地通过 `make test vet lint build verify-static test-e2e test-web`，持久会话回归用例另以 `-race -count=3` 通过。Web 格式、文档本地链接、Shell 示例语法与 `git diff --check` 检查通过。amd64 完成构建和 Agent 静态检查，未在该架构原生运行。

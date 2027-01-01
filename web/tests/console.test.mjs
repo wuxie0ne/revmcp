@@ -112,6 +112,14 @@ tokens:
   const page = await browser.newPage({
     viewport: allowHTTP ? { width: 1024, height: 768 } : { width: 1440, height: 900 },
   })
+  // Use the origin-private file system to exercise real writable streams without a native dialog.
+  await page.addInitScript((fallback) => {
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      value: fallback
+        ? undefined
+        : async () => (await navigator.storage.getDirectory()).getFileHandle('received', { create: true }),
+    })
+  }, allowHTTP)
   page.setDefaultTimeout(5000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -299,7 +307,13 @@ tokens:
         '--ttl',
         '2m',
       ],
-      { env: { PATH: process.env.PATH, REVMCP_ENROLL_TOKEN: issued.enrollment_token } },
+      {
+        env: {
+          PATH: process.env.PATH,
+          REVMCP_TRANSFER_DIR: join(tmp, 'transfer-state'),
+          REVMCP_ENROLL_TOKEN: issued.enrollment_token,
+        },
+      },
     )
   agent = startAgent()
   await eventually(async () => (await api('/console/api/overview', admin)).targets.length === 1)
@@ -383,11 +397,23 @@ tokens:
   await click('上传文件')
   await click('确认上传文件')
   await page.getByRole('alert').waitFor()
-  const waiting = page.waitForEvent('download')
-  await click('下载文件')
-  const downloaded = await waiting
-  assert.deepEqual(await readFile(await downloaded.path()), data)
-  // A full-size incompressible transfer exercises the browser's Base64 and
+  async function checkDownload(expected) {
+    const waiting = allowHTTP ? page.waitForEvent('download', { timeout: 20000 }) : null
+    await click('下载文件')
+    await output.filter({ hasText: '下载校验通过 · ' + expected.length }).waitFor({ timeout: 20000 })
+    if (waiting) assert.deepEqual(await readFile(await (await waiting).path()), expected)
+    else {
+      const digest = await page.evaluate(async () => {
+        const handle = await (await navigator.storage.getDirectory()).getFileHandle('received')
+        return Array.from(
+          new Uint8Array(await crypto.subtle.digest('SHA-256', await (await handle.getFile()).arrayBuffer())),
+        )
+      })
+      assert.deepEqual(Buffer.from(digest), createHash('sha256').update(expected).digest())
+    }
+  }
+  await checkDownload(data)
+  // An incompressible transfer exercises the Blob download limit and
   // SHA-256 path, the request size limit, and explicit replacement.
   const random = randomBytes(10_000_000)
   await page
@@ -398,9 +424,7 @@ tokens:
   await click('确认上传文件')
   await output.filter({ hasText: '上传成功 · 10000000' }).waitFor({ timeout: 20000 })
   assert.equal(await page.getByRole('checkbox', { name: /允许覆盖/ }).isChecked(), false)
-  const receiving = page.waitForEvent('download', { timeout: 20000 })
-  await click('下载文件')
-  assert.deepEqual(await readFile(await (await receiving).path()), random)
+  await checkDownload(random)
   await writeFile(path, data)
   await click('日志')
   await field('日志绝对路径').fill(path)

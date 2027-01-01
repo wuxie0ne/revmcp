@@ -43,9 +43,15 @@ export function readOutput(target: string, tool: string, { content }: Result): O
       text = body.slice(meta[0].length)
     }
   } else if (tool === 'grep_file') {
-    const { matches }: { matches: { line_number: number; line: string }[] | null } = JSON.parse(body)
-    notes.push('匹配 ' + (matches?.length ?? 0) + ' 行')
-    text = matches?.map((m) => String(m.line_number).padStart(5) + '  ' + m.line).join('\n') || '没有匹配的行'
+    const {
+      matches,
+      scan_limited,
+    }: { matches: { line_number: number; line: string }[] | null; scan_limited?: boolean } = JSON.parse(body)
+    notes.push('返回 ' + (matches?.length ?? 0) + ' 行')
+    if (scan_limited) notes.push('达到扫描范围或行长度上限')
+    text =
+      matches?.map((m) => String(m.line_number).padStart(5) + '  ' + m.line).join('\n') ||
+      (truncated ? '搜索结果不完整，未返回匹配行' : '没有匹配的行')
   }
   if (truncated) notes.push('输出已截断')
   return { text, raw, status: notes.join(' · '), warning }

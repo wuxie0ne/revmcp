@@ -3,174 +3,172 @@ package proto
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 const (
-	MaxFileTransferBytes = 10_000_000
-	FileTransferVersion  = 2
-	FileEncodingIdentity = "identity"
-	FileEncodingGzip     = "gzip"
+	MaxFileTransferBytes = 100_000_000
+	PartSize             = 8_000_000
+	FileTransferVersion  = 3
 	MethodFSUpload       = "fs.upload"
 	MethodFSDownload     = "fs.download"
+	BlockSize            = 256 * 1024
+	TransferIdle         = 90 * time.Second
+	TransferLifetime     = time.Hour
+	ReceiptTTL           = 5 * time.Minute
 )
 
-type FSUploadRequest struct {
-	Path string `json:"path"`
-	FileTransferResult
-	Overwrite bool `json:"overwrite,omitempty"`
+var ErrDigest = errors.New("file SHA-256 mismatch")
+var ErrConflict = errors.New("transfer conflict")
+var ErrBusy = errors.New("transfer capacity exhausted")
+
+type FileRequest struct {
+	ID        string `json:"id"`
+	Op        string `json:"op"`
+	Path      string `json:"path"`
+	Size      int    `json:"size"`
+	SHA256    string `json:"sha256,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+	Index     int    `json:"index,omitempty"`
+	PartSHA   string `json:"part_sha256,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+	Length    int    `json:"length,omitempty"`
+	// Exchange runs on the Hub after the Agent accepts a data stream.
+	Exchange func(io.ReadWriter, FileResult) error `json:"-"`
+}
+type FileResult struct {
+	Size       int    `json:"size"`
+	SHA256     string `json:"sha256,omitempty"`
+	Parts      []int  `json:"parts,omitempty"`
+	Published  bool   `json:"published,omitempty"`
+	Durability string `json:"durability,omitempty"`
+}
+type Ticket struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+	ID        string `json:"transfer_id"`
+	URL       string `json:"url"`
+	Token     string `json:"transfer_token"`
+	Method    string `json:"method"`
+	Mode      string `json:"mode"`
+	Expires   int    `json:"expires_in"`
+	MaxBytes  int    `json:"max_bytes"`
+	PartSize  int    `json:"part_size"`
+	Parallel  int    `json:"max_parallel"`
 }
 
-type FSDownloadRequest struct {
-	Path string `json:"path"`
+func RandomID() string {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
 }
-
-type FileTransferResult struct {
-	Size     int    `json:"size"`
-	SHA256   string `json:"sha256"`
-	Encoding string `json:"encoding"`
-	WireSize int    `json:"wire_size"`
+func FileSHA256(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+func ValidDigest(s string) bool {
+	b, e := hex.DecodeString(s)
+	return e == nil && len(b) == sha256.Size && hex.EncodeToString(b) == s
 }
-
-// FileUpload and FileDownload carry the encoded bytes alongside the framed RPC metadata.
-type FileUpload struct {
-	FSUploadRequest
-	Data []byte `json:"-"`
+func PartCount(size int) int { return (size + PartSize - 1) / PartSize }
+func PartLength(size, index int) int {
+	if index < 0 || index >= PartCount(size) {
+		return 0
+	}
+	return min(PartSize, size-index*PartSize)
 }
+func ValidSize(n int) bool { return n >= 0 && n <= MaxFileTransferBytes }
 
-type FileDownload struct {
-	FileTransferResult
-	Data []byte `json:"-"`
-}
-
-func FileSHA256(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-// EncodeFilePayload uses gzip only when it saves bytes.
-func EncodeFilePayload(data []byte) (FileTransferResult, []byte, error) {
-	if len(data) > MaxFileTransferBytes {
-		return FileTransferResult{}, nil, fmt.Errorf("file exceeds %d bytes", MaxFileTransferBytes)
+// Each block represents exactly min(BlockSize, remaining) original bytes.
+// A shorter wire length denotes a single gzip member. No unbounded decompression.
+func SendFile(w io.Writer, r io.Reader, n int) (string, error) {
+	if !ValidSize(n) {
+		return "", ErrFrameTooLarge
 	}
-	meta := FileTransferResult{Size: len(data), SHA256: FileSHA256(data), Encoding: FileEncodingIdentity, WireSize: len(data)}
-	var compressed bytes.Buffer
-	writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
-	if err != nil {
-		return FileTransferResult{}, nil, err
-	}
-	if _, err := writer.Write(data); err != nil {
-		return FileTransferResult{}, nil, err
-	}
-	if err := writer.Close(); err != nil {
-		return FileTransferResult{}, nil, err
-	}
-	if compressed.Len() < len(data) {
-		meta.Encoding = FileEncodingGzip
-		meta.WireSize = compressed.Len()
-		return meta, compressed.Bytes(), nil
-	}
-	return meta, data, nil
-}
-
-// Validate checks bounds and encoding before any payload allocation.
-func (m FileTransferResult) Validate() error {
-	if m.Size < 0 || m.Size > MaxFileTransferBytes || m.WireSize < 0 || m.WireSize > MaxFileTransferBytes {
-		return fmt.Errorf("file and wire sizes must be between 0 and %d bytes", MaxFileTransferBytes)
-	}
-	digest, err := hex.DecodeString(m.SHA256)
-	if err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != m.SHA256 {
-		return fmt.Errorf("file SHA-256 must be a lowercase hexadecimal digest")
-	}
-	switch m.Encoding {
-	case FileEncodingIdentity:
-		if m.Size == m.WireSize {
-			return nil
+	h := sha256.New()
+	buf := make([]byte, BlockSize)
+	var packed bytes.Buffer
+	gz, _ := gzip.NewWriterLevel(&packed, gzip.BestSpeed)
+	for n > 0 {
+		b := buf[:min(n, len(buf))]
+		if _, err := io.ReadFull(r, b); err != nil {
+			return "", err
 		}
-	case FileEncodingGzip:
-		if m.WireSize > 0 && m.WireSize < m.Size {
-			return nil
+		h.Write(b)
+		n -= len(b)
+		packed.Reset()
+		gz.Reset(&packed)
+		if _, err := gz.Write(b); err != nil {
+			return "", err
+		}
+		if err := gz.Close(); err != nil {
+			return "", err
+		}
+		if packed.Len() < len(b) {
+			b = packed.Bytes()
+		}
+		if err := binary.Write(w, binary.BigEndian, uint32(len(b))); err != nil {
+			return "", err
+		}
+		if k, err := w.Write(b); err != nil {
+			return "", err
+		} else if k != len(b) {
+			return "", io.ErrShortWrite
 		}
 	}
-	return fmt.Errorf("invalid file encoding or wire size")
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
-
-func DecodeFileBase64(meta FileTransferResult, encoded string) ([]byte, error) {
-	if err := meta.Validate(); err != nil {
-		return nil, err
+func ReceiveFile(w io.Writer, r io.Reader, n int) (string, error) {
+	if !ValidSize(n) {
+		return "", ErrFrameTooLarge
 	}
-	if len(encoded) != base64.StdEncoding.EncodedLen(meta.WireSize) {
-		return nil, fmt.Errorf("Base64 length does not match file wire size")
-	}
-	return base64.StdEncoding.Strict().DecodeString(encoded)
-}
-
-// DecodeFilePayload verifies the original size and digest before returning bytes.
-func DecodeFilePayload(meta FileTransferResult, payload []byte) ([]byte, error) {
-	if err := meta.Validate(); err != nil {
-		return nil, err
-	}
-	if len(payload) != meta.WireSize {
-		return nil, fmt.Errorf("file wire size does not match the payload")
-	}
-	data := payload
-	if meta.Encoding == FileEncodingGzip {
-		source := bytes.NewReader(payload)
-		reader, err := gzip.NewReader(source)
+	h := sha256.New()
+	out := io.MultiWriter(w, h)
+	buf := make([]byte, BlockSize)
+	for n > 0 {
+		var length uint32
+		if err := binary.Read(r, binary.BigEndian, &length); err != nil {
+			return "", err
+		}
+		want := min(n, len(buf))
+		n -= want
+		if length == 0 || int(length) > want {
+			return "", ErrFrameTooLarge
+		}
+		b := buf[:length]
+		if _, err := io.ReadFull(r, b); err != nil {
+			return "", err
+		}
+		if len(b) == want {
+			if _, err := out.Write(b); err != nil {
+				return "", err
+			}
+			continue
+		}
+		src := bytes.NewReader(b)
+		gz, err := gzip.NewReader(src)
 		if err != nil {
-			return nil, fmt.Errorf("open gzip file payload: %w", err)
+			return "", err
 		}
-		defer func() { _ = reader.Close() }()
-		reader.Multistream(false)
-		data, err = io.ReadAll(io.LimitReader(reader, int64(meta.Size)+1))
+		gz.Multistream(false)
+		k, err := io.CopyN(out, gz, int64(want))
 		if err != nil {
-			return nil, fmt.Errorf("decompress file payload: %w", err)
+			return "", err
 		}
-		if source.Len() != 0 {
-			return nil, fmt.Errorf("gzip file payload contains trailing data")
+		var extra [1]byte
+		if m, e := gz.Read(extra[:]); m != 0 || e != io.EOF || k != int64(want) || src.Len() != 0 {
+			return "", errors.New("invalid compressed block")
+		}
+		if err := gz.Close(); err != nil {
+			return "", err
 		}
 	}
-	if len(data) != meta.Size {
-		return nil, fmt.Errorf("original file size does not match the payload")
-	}
-	if FileSHA256(data) != meta.SHA256 {
-		return nil, fmt.Errorf("file SHA-256 does not match the payload")
-	}
-	return data, nil
-}
-
-// ReadFilePayload reads the exact byte count declared in the transfer frame.
-func ReadFilePayload(r io.Reader, size int) ([]byte, error) {
-	if size < 0 || size > MaxFileTransferBytes {
-		return nil, fmt.Errorf("file size must be between 0 and %d bytes", MaxFileTransferBytes)
-	}
-	data := make([]byte, size)
-	if _, err := io.ReadFull(r, data); err != nil {
-		return nil, fmt.Errorf("read file payload: %w", err)
-	}
-	return data, nil
-}
-
-// WriteFilePayload bounds each write well below the WebSocket message limit.
-func WriteFilePayload(w io.Writer, data []byte) error {
-	if len(data) > MaxFileTransferBytes {
-		return fmt.Errorf("file exceeds %d bytes", MaxFileTransferBytes)
-	}
-	const chunkSize = 256 * 1024
-	for len(data) > 0 {
-		chunk := data[:min(len(data), chunkSize)]
-		n, err := w.Write(chunk)
-		if err != nil {
-			return fmt.Errorf("write file payload: %w", err)
-		}
-		if n != len(chunk) {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

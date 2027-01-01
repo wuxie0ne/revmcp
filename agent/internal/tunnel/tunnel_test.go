@@ -243,7 +243,7 @@ func TestReconnectReleasesWatchers(t *testing.T) {
 	defer cancel()
 	baseline := runtime.NumGoroutine()
 	for i := 0; i < 12; i++ {
-		if ok, err := client.connectAndServe(ctx); !ok {
+		if ok, err := client.connectAndServe(ctx, ""); !ok {
 			t.Fatal(err)
 		}
 	}
@@ -303,7 +303,7 @@ func TestAgentValidatesHubProtocol(t *testing.T) {
 				done <- proto.WriteFrame(st, proto.Response{ID: request.ID, Result: result})
 			}()
 			c := &Client{}
-			v, err := c.register(client)
+			v, _, err := c.register(client)
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}

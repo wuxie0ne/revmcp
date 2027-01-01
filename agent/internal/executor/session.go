@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -44,11 +45,12 @@ type shellSession struct {
 	reader     *bufio.Reader
 	doneCh     chan struct{}
 
-	execMu   sync.Mutex
-	stateMu  sync.Mutex
-	lastUsed time.Time
-	inUse    bool
-	closed   bool
+	execSlot      chan struct{}
+	terminateOnce sync.Once
+	stateMu       sync.Mutex
+	lastUsed      time.Time
+	inUse         bool
+	closed        bool
 }
 
 // SessionPool manages optional stateful shell sessions (full mode only) with
@@ -285,6 +287,7 @@ func (p *SessionPool) spawnSession(workdir string) (*shellSession, error) {
 
 	sess := &shellSession{
 		id:         newSessionID(),
+		execSlot:   make(chan struct{}, 1),
 		cmd:        cmd,
 		pid:        cmd.Process.Pid,
 		stdin:      stdin,
@@ -307,8 +310,15 @@ func (p *SessionPool) spawnSession(workdir string) (*shellSession, error) {
 }
 
 func (s *shellSession) exec(ctx context.Context, command string, maxBytes int) (*proto.CmdExecResult, bool, error) {
-	s.execMu.Lock()
-	defer s.execMu.Unlock()
+	select {
+	case s.execSlot <- struct{}{}:
+		defer func() { <-s.execSlot }()
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 
 	s.stateMu.Lock()
 	if s.closed {
@@ -333,88 +343,73 @@ func (s *shellSession) exec(ctx context.Context, command string, maxBytes int) (
 	script := fmt.Sprintf("%s\n__revmcp_ec=$?\nprintf '\\n%s%%d\\n' \"$__revmcp_ec\"\n", command, sentinelPrefix)
 
 	start := time.Now()
-	if _, err := io.WriteString(s.stdin, script); err != nil {
-		return nil, true, fmt.Errorf("%w: write command: %v", ErrSessionClosed, err)
-	}
-
 	buf := NewHeadTailBuffer(maxBytes)
-
-	type readOutcome struct {
-		exitCode int
-		err      error
-	}
-	outcomeCh := make(chan readOutcome, 1)
-
+	// Drain stdout while sending the script. Either pipe may fill first.
+	stop := context.AfterFunc(ctx, s.terminate)
+	written := make(chan error, 1)
 	go func() {
-		for {
-			line, err := s.reader.ReadString('\n')
-			if len(line) > 0 {
-				trimmed := strings.TrimRight(line, "\r\n")
-				if strings.HasPrefix(trimmed, sentinelPrefix) {
-					codeStr := strings.TrimPrefix(trimmed, sentinelPrefix)
-					ec, parseErr := strconv.Atoi(strings.TrimSpace(codeStr))
-					if parseErr != nil {
-						ec = -1
-					}
-					outcomeCh <- readOutcome{exitCode: ec}
-					return
-				}
-				_, _ = buf.Write([]byte(line))
-			}
-			if err != nil {
-				outcomeCh <- readOutcome{exitCode: -1, err: err}
-				return
-			}
+		_, err := io.WriteString(s.stdin, script)
+		written <- err
+		if err != nil {
+			s.terminate()
 		}
 	}()
-
-	select {
-	case out := <-outcomeCh:
-		duration := time.Since(start)
-		if out.err != nil {
-			return &proto.CmdExecResult{
-				ExitCode:   -1,
-				Output:     buf.String(),
-				Truncated:  buf.Truncated(),
-				Dropped:    buf.Dropped(),
-				DurationMS: duration.Milliseconds(),
-			}, true, fmt.Errorf("%w: %v", ErrSessionClosed, out.err)
-		}
-		return &proto.CmdExecResult{
-			ExitCode:   out.exitCode,
-			Output:     strings.TrimSuffix(buf.String(), "\n"),
-			Truncated:  buf.Truncated(),
-			Dropped:    buf.Dropped(),
-			DurationMS: duration.Milliseconds(),
-		}, false, nil
-
-	case <-ctx.Done():
-		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
-		// Kill entire process group so hanging commands/children inside the session cannot survive.
+	code, readErr := s.readOutput([]byte(sentinelPrefix), buf)
+	if readErr != nil {
 		s.terminate()
-		<-outcomeCh
-		return &proto.CmdExecResult{
-			ExitCode:   -1,
-			Output:     buf.String(),
-			Truncated:  buf.Truncated(),
-			Dropped:    buf.Dropped(),
-			TimedOut:   timedOut,
-			DurationMS: time.Since(start).Milliseconds(),
-		}, true, nil
+	}
+	writeErr := <-written
+	canceled := !stop()
+	res := &proto.CmdExecResult{
+		ExitCode: code, Output: buf.String(), Truncated: buf.Truncated(), Dropped: buf.Dropped(), DurationMS: time.Since(start).Milliseconds(),
+	}
+	if canceled {
+		s.terminate()
+		res.ExitCode = -1
+		res.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		return res, true, nil
+	}
+	if err := errors.Join(writeErr, readErr); err != nil {
+		return res, true, fmt.Errorf("%w: %v", ErrSessionClosed, err)
+	}
+	return res, false, nil
+}
+
+// The newline immediately before the sentinel belongs to the protocol.
+// Delay counting it until the following line proves it was user output.
+func (s *shellSession) readOutput(prefix []byte, buf *HeadTailBuffer) (int, error) {
+	pendingNewline := false
+	for {
+		part, err := s.reader.ReadSlice('\n')
+		if pendingNewline {
+			if err == nil && bytes.HasPrefix(part, prefix) {
+				return strconv.Atoi(string(part[len(prefix) : len(part)-1]))
+			}
+			_, _ = buf.Write([]byte{'\n'})
+		}
+		pendingNewline = err == nil
+		if pendingNewline {
+			part = part[:len(part)-1]
+		}
+		_, _ = buf.Write(part)
+		if err != nil && err != bufio.ErrBufferFull {
+			return -1, err
+		}
 	}
 }
 
 func (s *shellSession) terminate() {
-	s.stateMu.Lock()
-	s.closed = true
-	s.stateMu.Unlock()
-
-	_ = s.stdin.Close()
-	if s.pid > 0 {
-		_ = syscall.Kill(-s.pid, syscall.SIGKILL)
-	}
-	<-s.doneCh
-	_ = s.stdoutPipe.Close()
+	s.terminateOnce.Do(func() {
+		s.stateMu.Lock()
+		s.closed = true
+		s.stateMu.Unlock()
+		if s.pid > 0 {
+			_ = syscall.Kill(-s.pid, syscall.SIGKILL)
+		}
+		_ = s.stdin.Close()
+		<-s.doneCh
+		_ = s.stdoutPipe.Close()
+	})
 }
 
 func newSessionID() string {

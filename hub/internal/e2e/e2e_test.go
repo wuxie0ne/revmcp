@@ -159,7 +159,7 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 		"--mode", "full",
 		"--tag", "env=e2e",
 	)
-	agentCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "REVMCP_ENROLL_TOKEN=" + credentials.Enrollment}
+	agentCmd.Env = []string{"REVMCP_TRANSFER_DIR=" + filepath.Join(tmpDir, "journal"), "PATH=" + os.Getenv("PATH"), "REVMCP_ENROLL_TOKEN=" + credentials.Enrollment}
 	if err := agentCmd.Start(); err != nil {
 		t.Fatalf("start agent binary: %v", err)
 	}
@@ -185,13 +185,13 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. MCP get_system_info via isolated /mcp/e2e-node-01.
+	// 1. MCP diagnose via isolated /mcp/e2e-node-01.
 	status, body := mcpCall(t, ctx, mcpTS.URL+"/mcp/e2e-node-01", credentials.Bearer, map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": "get_system_info", "arguments": map[string]any{}},
+		"params": map[string]any{"name": "diagnose", "arguments": map[string]any{"view": "system"}},
 	})
 	if status != http.StatusOK || !strings.Contains(body, "mounts") || !strings.Contains(body, "remote_output") {
-		t.Fatalf("get_system_info failed: status=%d body=%s", status, body)
+		t.Fatalf("diagnose failed: status=%d body=%s", status, body)
 	}
 
 	t.Run("SingleFileTransfer", func(t *testing.T) {
@@ -226,6 +226,8 @@ func TestRealAgentBinaryFullLifecycleAndSelfDestruct(t *testing.T) {
 						}
 					}
 				}
+				call("diagnose", map[string]any{"view": "processes", "limit": 1}, "processes")
+				call("diagnose", map[string]any{"view": "ports"}, "listening")
 				call("exec_command", map[string]any{"command": `test -z "${REVMCP_ENROLL_TOKEN+x}" && echo clean-environment`}, "clean-environment")
 				command := "s=x; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do s=$s$s; done; printf '%s' \"$s\""
 				call("exec_command", map[string]any{"command": command, "max_bytes": 4096},

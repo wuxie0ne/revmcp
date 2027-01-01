@@ -62,19 +62,20 @@ type Record struct {
 
 // Detail contains administrator-facing metadata and explicitly requested tokens.
 type Detail struct {
-	MCPRevision  string     `json:"mcp_revision"`
-	ChannelID    string     `json:"-"`
-	Name         string     `json:"channel"`
-	Target       string     `json:"target_rule"`
-	Mode         proto.Mode `json:"access"`
-	AgentExpires time.Time  `json:"agent_expires_at"`
-	MCPExpires   time.Time  `json:"mcp_expires_at"`
-	AgentActive  bool       `json:"agent_active"`
-	MCPActive    bool       `json:"mcp_active"`
-	MCPScopes    []string   `json:"mcp_scopes"`
-	Targets      []string   `json:"connected_targets,omitempty"`
-	Enrollment   string     `json:"enrollment_token,omitempty"`
-	Bearer       string     `json:"mcp_bearer,omitempty"`
+	ExecutionGrantID string     `json:"-"`
+	MCPRevision      string     `json:"mcp_revision"`
+	ChannelID        string     `json:"-"`
+	Name             string     `json:"channel"`
+	Target           string     `json:"target_rule"`
+	Mode             proto.Mode `json:"access"`
+	AgentExpires     time.Time  `json:"agent_expires_at"`
+	MCPExpires       time.Time  `json:"mcp_expires_at"`
+	AgentActive      bool       `json:"agent_active"`
+	MCPActive        bool       `json:"mcp_active"`
+	MCPScopes        []string   `json:"mcp_scopes"`
+	Targets          []string   `json:"connected_targets,omitempty"`
+	Enrollment       string     `json:"enrollment_token,omitempty"`
+	Bearer           string     `json:"mcp_bearer,omitempty"`
 }
 
 type claims struct {
@@ -555,4 +556,11 @@ func (s *Store) AdmitAgent(token string, use func(Record) error) (string, error)
 		return record.ID, err
 	}
 	return record.ID, use(current)
+}
+
+// SameMCPGrant checks revocation and rotation independently of natural expiry.
+// Expiry gates new requests, but does not interrupt admitted streams.
+func (s *Store) SameMCPGrant(r Record) bool {
+	current, ok := s.lookup(r.Name)
+	return ok && current.ID == r.ID && current.MCP.KeyID == r.MCP.KeyID && !current.MCP.Revoked
 }

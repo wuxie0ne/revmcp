@@ -120,7 +120,7 @@ func (c *Client) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 
-		registered, err := c.connectAndServe(ctx)
+		registered, err := c.connectAndServe(ctx, "")
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -145,7 +145,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
+func (c *Client) connectAndServe(ctx context.Context, fileKey string) (bool, error) {
 	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer dialCancel()
 
@@ -156,6 +156,10 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 		},
 	}
 
+	if fileKey != "" {
+		dialOpts.HTTPHeader.Set("Revmcp-File-Session", fileKey)
+		dialOpts.HTTPHeader.Set("Revmcp-Target", c.cfg.AgentInfo.TargetID)
+	}
 	wsConn, resp, err := websocket.Dial(dialCtx, c.cfg.HubURL, dialOpts)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -188,12 +192,17 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = session.Close() }()
 
-	selected, err := c.register(session)
-	if err != nil {
-		return false, fmt.Errorf("tunnel: register: %w", err)
-	}
-	c.cfg.Logger.Info("agent registered with hub", "protocol", selected, "target_id", c.cfg.AgentInfo.TargetID, "mode", c.cfg.AgentInfo.Mode)
+	if fileKey == "" {
+		selected, key, err := c.register(session)
+		if err != nil {
+			return false, fmt.Errorf("tunnel: register: %w", err)
+		}
+		c.cfg.Logger.Info("agent registered with hub", "protocol", selected, "target_id", c.cfg.AgentInfo.TargetID, "mode", c.cfg.AgentInfo.Mode)
 
+		if key != "" {
+			go c.runFiles(connCtx, key)
+		}
+	}
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil {
@@ -202,14 +211,34 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 			}
 			return true, fmt.Errorf("tunnel: accept stream: %w", err)
 		}
-		go c.handleStream(connCtx, stream)
+		go c.handleStream(connCtx, stream, fileKey != "")
 	}
 }
 
-func (c *Client) register(session *yamux.Session) (int, error) {
+func (c *Client) runFiles(ctx context.Context, key string) {
+	delay := c.cfg.InitialBackoff
+	for ctx.Err() == nil {
+		start := time.Now()
+		_, err := c.connectAndServe(ctx, key)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(start) > c.cfg.MaxBackoff {
+			delay = c.cfg.InitialBackoff
+		}
+		c.cfg.Logger.Warn("data tunnel disconnected", "err", err, "backoff", delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, c.cfg.MaxBackoff)
+	}
+}
+func (c *Client) register(session *yamux.Session) (int, string, error) {
 	stream, err := session.OpenStream()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer func() { _ = stream.Close() }()
 
@@ -220,7 +249,7 @@ func (c *Client) register(session *yamux.Session) (int, error) {
 		Agent:    c.cfg.AgentInfo,
 	})
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	req := proto.Request{
@@ -229,34 +258,34 @@ func (c *Client) register(session *yamux.Session) (int, error) {
 		Params: params,
 	}
 	if err := proto.WriteFrame(stream, req); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	var resp proto.Response
 	if err := proto.ReadFrame(stream, &resp); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if resp.ID != req.ID {
-		return 0, errors.New("registration response ID mismatch")
+		return 0, "", errors.New("registration response ID mismatch")
 	}
 	if resp.Error != nil {
-		return 0, resp.Error
+		return 0, "", resp.Error
 	}
 
 	var regResp proto.RegisterResponse
 	if err := json.Unmarshal(resp.Result, &regResp); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if !regResp.Accepted {
-		return 0, fmt.Errorf("registration rejected: %s", regResp.Message)
+		return 0, "", fmt.Errorf("registration rejected: %s", regResp.Message)
 	}
 	if err := regResp.CheckSelection(proto.SupportedVersions()); err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	return regResp.Selected, nil
+	return regResp.Selected, regResp.FileSession, nil
 }
 
-func (c *Client) handleStream(parentCtx context.Context, stream *yamux.Stream) {
+func (c *Client) handleStream(parentCtx context.Context, stream *yamux.Stream, data bool) {
 	defer func() { _ = stream.Close() }()
 
 	c.activeRPCs.Add(1)
@@ -267,35 +296,28 @@ func (c *Client) handleStream(parentCtx context.Context, stream *yamux.Stream) {
 		return
 	}
 
-	if req.Method == proto.MethodFSUpload {
-		var upload proto.FSUploadRequest
-		err := json.Unmarshal(req.Params, &upload)
-		if err == nil {
-			err = upload.Validate()
-		}
-		if err == nil {
-			_ = stream.SetReadDeadline(time.Now().Add(60 * time.Second))
-			req.Data, err = proto.ReadFilePayload(stream, upload.WireSize)
-			_ = stream.SetReadDeadline(time.Time{})
-		}
-		if err != nil {
-			_ = proto.WriteFrame(stream, proto.Response{ID: req.ID, Error: &proto.RPCError{
-				Code: proto.ErrCodeInvalidArgument, Message: err.Error(),
-			}})
-			return
-		}
+	if data != (req.Method == proto.MethodFSDownload || req.Method == proto.MethodFSUpload) {
+		return
 	}
-
+	if data {
+		_ = stream.SetDeadline(time.Now().Add(proto.TransferLifetime))
+	}
 	rpcCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	// Watch for Hub closing/resetting the stream to immediately propagate cancellation.
-	go func() {
-		var b [1]byte
-		if _, err := stream.Read(b[:]); err != nil {
-			cancel()
-		}
-	}()
+	req.Watch = func() {
+		go func() {
+			var b [1]byte
+			if _, err := stream.Read(b[:]); err != nil {
+				cancel()
+			}
+		}()
+	}
+	req.Stream = stream
+	if req.Method != proto.MethodFSUpload {
+		req.Watch()
+	}
 
 	c.cfg.Logger.Debug("dispatching rpc", "method", req.Method, "req_id", req.ID, "trace_id", req.TraceID)
 
@@ -316,10 +338,5 @@ func (c *Client) handleStream(parentCtx context.Context, stream *yamux.Stream) {
 		}
 	}
 
-	if err := proto.WriteFrame(stream, resp); err != nil || resp.Error != nil {
-		return
-	}
-	if download, ok := result.(*proto.FileDownload); ok {
-		_ = proto.WriteFilePayload(stream, download.Data)
-	}
+	_ = proto.WriteFrame(stream, resp)
 }

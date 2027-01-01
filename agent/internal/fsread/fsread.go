@@ -3,6 +3,7 @@ package fsread
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ const (
 	defaultTailLines  = 200
 	defaultMaxMatches = 100
 	hardMaxMatches    = 500
+	maxScanBytes      = 32 << 20
 	maxScanLineBytes  = 64 * 1024
 )
 
@@ -93,7 +95,7 @@ func Read(req proto.FSReadRequest) (*proto.FSReadResult, error) {
 
 // Grep is a convenience wrapper using DefaultPolicy.
 func Grep(req proto.FSGrepRequest) (*proto.FSGrepResult, error) {
-	return NewReader(DefaultPolicy()).Grep(req)
+	return NewReader(DefaultPolicy()).Grep(context.Background(), req)
 }
 
 func clampMaxBytes(v int) int {
@@ -137,6 +139,9 @@ func (r *Reader) checkPathPolicy(cleanedPath string) error {
 }
 
 func (r *Reader) checkDeniedPaths(path, candidate string) error {
+	if strings.HasPrefix(filepath.Base(candidate), ".revmcp-upload-") {
+		return ErrPathDenied
+	}
 	for _, deny := range r.denyPatterns {
 		if matchPathPattern(deny, candidate) {
 			return fmt.Errorf("%w: %q matches deny rule %q", ErrPathDenied, path, deny)
@@ -301,7 +306,7 @@ func readTail(f *os.File, filePath string, size int64, tailLines, maxBytes int) 
 }
 
 // Grep streams a file line-by-line and returns bounded regex matches.
-func (r *Reader) Grep(req proto.FSGrepRequest) (*proto.FSGrepResult, error) {
+func (r *Reader) Grep(ctx context.Context, req proto.FSGrepRequest) (*proto.FSGrepResult, error) {
 	if req.Pattern == "" {
 		return nil, fmt.Errorf("%w: empty pattern", ErrInvalidPath)
 	}
@@ -325,43 +330,60 @@ func (r *Reader) Grep(req proto.FSGrepRequest) (*proto.FSGrepResult, error) {
 	}
 	maxBytes := clampMaxBytes(req.MaxBytes)
 
-	reader := bufio.NewReaderSize(f, 32*1024)
+	reader := bufio.NewReaderSize(io.LimitReader(f, maxScanBytes+1), maxScanLineBytes+2)
 	var matches []proto.GrepMatch
-	totalBytes := 0
-	lineNum := 0
-	truncated := false
-
+	totalBytes, scanned, lineNum := 0, 0, 0
+	truncated, limited, continuing := false, false, false
 	for {
-		line, readErr := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			lineNum++
-			if len(line) > maxScanLineBytes {
-				line = line[:maxScanLineBytes]
-			}
-			line = bytes.TrimRight(line, "\r\n")
-			if re.Match(line) {
-				if len(matches) >= maxMatches || totalBytes+len(line) > maxBytes {
-					truncated = true
-					break
-				}
-				totalBytes += len(line)
-				matches = append(matches, proto.GrepMatch{
-					LineNumber: lineNum,
-					Line:       string(line),
-				})
-			}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if errors.Is(readErr, io.EOF) {
+		line, err := reader.ReadSlice('\n')
+		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+			return nil, fmt.Errorf("fsread: scan line %d: %w", lineNum+1, err)
+		}
+		if len(line) == 0 {
 			break
 		}
-		if readErr != nil {
-			return nil, fmt.Errorf("fsread: scan line %d: %w", lineNum, readErr)
+		scanned += len(line)
+		if scanned > maxScanBytes {
+			limited = true
+			break
+		}
+		// Drain oversized lines without copying or treating fragments as new lines.
+		skip := continuing
+		continuing = err == bufio.ErrBufferFull
+		if skip {
+			continue
+		}
+		lineNum++
+		line = bytes.TrimRight(line, "\r\n")
+		if len(line) > maxScanLineBytes || continuing {
+			limited = true
+			line = line[:min(len(line), maxScanLineBytes)]
+		}
+		if !re.Match(line) {
+			continue
+		}
+		if totalBytes+len(line) > maxBytes {
+			truncated = true
+			break
+		}
+		totalBytes += len(line)
+		matches = append(matches, proto.GrepMatch{LineNumber: lineNum, Line: string(line)})
+		if len(matches) == maxMatches || totalBytes == maxBytes {
+			_, err = reader.Peek(1)
+			if err != nil && err != io.EOF {
+				return nil, err
+			}
+			truncated = err == nil
+			break
 		}
 	}
-
 	return &proto.FSGrepResult{
-		Path:      req.Path,
-		Matches:   matches,
-		Truncated: truncated,
+		Path:        req.Path,
+		Matches:     matches,
+		Truncated:   truncated || limited,
+		ScanLimited: limited,
 	}, nil
 }

@@ -59,11 +59,13 @@ hub_pid=$!
 
 **5. 可选，连接 MCP 客户端。** 选择 Streamable HTTP，地址填 `http://127.0.0.1:8443/mcp/remote-99`，请求头填 `Authorization: Bearer <mcp_bearer>`，将占位符替换为第二步的另一枚凭证。
 
-> 请调用 get_system_info 查看系统负载，再用 list_processes 列出常驻内存占用最高的五个进程。
+> 请调用 `diagnose` 查看系统负载（`view=system`），再查看常驻内存占用最高的五个进程（`view=processes, limit=5`）。
 
 试用结束后，在 Agent 终端按 Ctrl+C，在 Hub 终端执行 `kill "$hub_pid"`。关闭两个终端以清除当前 Shell 中的凭证。
 
 需要用一个 MCP 客户端查看多个渠道时，以管理员身份打开「渠道与凭证 → 超管 MCP 密钥」，生成并复制密钥，连接聚合端点 `/mcp`。密钥长期有效，默认可读取所有渠道中 Agent 允许的文件。详见[密钥轮换和临时执行授权](docs/operations.md#超管-mcp-密钥)。
+
+[文件传输](docs/tools.md#单文件传输)支持最大 100 MB 的单文件。客户端需能访问 Hub 同源的 `/transfer/`。升级时同步更新 Hub、Agent、CLI 和[代理配置](deploy/nginx.example.conf)。只需查看日志时用 `read_file` 或 `grep_file`。
 
 ## 文档
 

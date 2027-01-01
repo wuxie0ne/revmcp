@@ -152,6 +152,7 @@ func (a *SuperAccess) Resolve(name string) (Detail, error) {
 	d := s.detail(r, false, "")
 	d.MCPScopes = []string{"read"}
 	if s.granted(r) {
+		d.ExecutionGrantID = s.grant.GrantID
 		d.MCPScopes = append(d.MCPScopes, s.grant.Scopes...)
 	}
 	return d, nil

@@ -93,7 +93,7 @@ func TestMCPBearerAuthAndListTargets(t *testing.T) {
 	}
 
 	// 3. Isolated endpoint /mcp/prod-web-01 must work and wrap output in <remote_output>.
-	isoBody := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_system_info","arguments":{}}}`
+	isoBody := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"diagnose","arguments":{"view":"system"}}}`
 	req2, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp/prod-web-01", strings.NewReader(isoBody))
 	if err != nil {
 		t.Fatalf("NewRequest failed: %v", err)
@@ -208,7 +208,7 @@ func TestIsolatedSchemaDefenseInDepthAndRateLimit(t *testing.T) {
 	}
 
 	// 2. Cross-target isolated call to dev-other must return tool error (isError:true) and deny audit.
-	status, body = postMCP(t, ts.URL+"/mcp/dev-other", restrictedTok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_system_info","arguments":{}}}`)
+	status, body = postMCP(t, ts.URL+"/mcp/dev-other", restrictedTok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"diagnose","arguments":{"view":"system"}}}`)
 	if status != http.StatusOK || !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "allowed_targets") {
 		t.Fatalf("expected MCP tool error for unauthorized target, status=%d body=%s", status, body)
 	}
@@ -227,11 +227,11 @@ func TestIsolatedSchemaDefenseInDepthAndRateLimit(t *testing.T) {
 
 	// 5. Rate limiter blocks bursts above configured burst=1.
 	gw.SetRateLimiter(policy.NewRateLimiter(0.1, 1))
-	status, body = postMCP(t, ts.URL+"/mcp/prod-ro", restrictedTok, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_system_info","arguments":{}}}`)
+	status, body = postMCP(t, ts.URL+"/mcp/prod-ro", restrictedTok, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"diagnose","arguments":{"view":"system"}}}`)
 	if status != http.StatusOK || strings.Contains(body, `"isError":true`) {
 		t.Fatalf("expected first call within burst to succeed, status=%d body=%s", status, body)
 	}
-	status, body = postMCP(t, ts.URL+"/mcp/prod-ro", restrictedTok, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_system_info","arguments":{}}}`)
+	status, body = postMCP(t, ts.URL+"/mcp/prod-ro", restrictedTok, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"diagnose","arguments":{"view":"system"}}}`)
 	if status != http.StatusOK || !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "rate limit exceeded") {
 		t.Fatalf("expected second burst call to be rate limited, status=%d body=%s", status, body)
 	}
@@ -290,8 +290,8 @@ func TestFileUploadRequiresFullAgentAndExecutionScope(t *testing.T) {
 			server := httptest.NewServer(mux)
 			defer server.Close()
 
-			request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"file","arguments":{"action":"upload","path":"/tmp/demo","upload":{"size":0,"wire_size":0,"encoding":"identity","sha256":"` +
-				proto.FileSHA256(nil) + `","content_base64":""}}}}`
+			request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prepare_upload","arguments":{"path":"/tmp/demo","size":0,"sha256":"` +
+				proto.FileSHA256(nil) + `"}}}`
 			status, body := postMCP(t, server.URL+"/mcp/prod-node", credentials.Bearer, request)
 			if status != http.StatusOK {
 				t.Fatalf("unexpected HTTP status %d: %s", status, body)
@@ -306,7 +306,10 @@ func TestFileUploadRequiresFullAgentAndExecutionScope(t *testing.T) {
 
 type auditCaller struct{ fakeCaller }
 
-func (*auditCaller) Call(_ context.Context, _ string, _ any, dst any) error {
+func (*auditCaller) Call(_ context.Context, _ string, params any, dst any) error {
+	if in, ok := params.(proto.SessionExecRequest); ok && (in.MaxBytes != 4096 || in.TimeoutSec != 7) {
+		return errors.New("missing session limits")
+	}
 	switch v := dst.(type) {
 	case *proto.FSReadResult:
 		v.Truncated = true
@@ -339,7 +342,7 @@ func TestAuditTracksResultsAndOmitsSensitiveInput(t *testing.T) {
 		{"exec_command", `{"command":"echo private-marker"}`, "deny", false},
 		{"read_file", `{"path":"/private-marker"}`, "allow", true},
 		{"grep_file", `{"path":"/log","pattern":"private-marker"}`, "deny", false},
-		{"shell_session", `{"action":"run","session_id":"private-marker","command":"echo private-marker"}`, "allow", true},
+		{"shell_session", `{"action":"run","session_id":"private-marker","max_bytes":4096,"timeout_sec":7,"command":"echo private-marker"}`, "allow", true},
 	} {
 		buf.Reset()
 		postMCP(t, ts.URL+"/mcp/prod-a", c.Bearer, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tc.tool+`","arguments":`+tc.args+`}}`)
@@ -366,8 +369,8 @@ func TestUnknownFileProtocolDegradesOnlyTransfer(t *testing.T) {
 	defer ts.Close()
 	for _, tc := range []struct{ endpoint, name, args, want string }{
 		{"/mcp", "list_targets", `{}`, `"file_transfer":false`},
-		{"/mcp/prod-next", "file", `{"action":"download","path":"/test"}`, "needs an Agent with file transfer protocol"},
-		{"/mcp/prod-next", "get_system_info", `{}`, "remote_output"},
+		{"/mcp/prod-next", "prepare_download", `{"path":"/test"}`, "needs an Agent with file transfer protocol"},
+		{"/mcp/prod-next", "diagnose", `{"view":"system"}`, "remote_output"},
 	} {
 		status, body := postMCP(t, ts.URL+tc.endpoint, c.Bearer, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tc.name+`","arguments":`+tc.args+`}}`)
 		if status != 200 || !strings.Contains(body, tc.want) {
@@ -394,17 +397,17 @@ func TestToolCallsBoundToSelectedConnection(t *testing.T) {
 		return body
 	}
 	stamp := `"` + original.ConnectedAt.Format(time.RFC3339Nano) + `"`
-	if body := call("get_system_info", "{}", stamp); !strings.Contains(body, "remote_output") {
+	if body := call("diagnose", `{"view":"system"}`, stamp); !strings.Contains(body, "remote_output") {
 		t.Fatalf("current connection: %.240s", body)
 	}
 	reg.UnregisterIn(c.ChannelID, host.TargetID, original.Generation)
 	addTestTarget(t, reg, c.ChannelID, host)
 	for _, tc := range []struct{ tool, args, stamp string }{
 		{"exec_command", `{"command":"echo private-marker"}`, stamp},
-		{"get_system_info", "{}", stamp},
-		{"file", `{"action":"download","path":"/private-marker"}`, stamp},
-		{"get_system_info", "{}", `null`},
-		{"get_system_info", "{}", `{}`},
+		{"diagnose", `{"view":"system"}`, stamp},
+		{"prepare_download", `{"path":"/private-marker"}`, stamp},
+		{"diagnose", `{"view":"system"}`, `null`},
+		{"diagnose", `{"view":"system"}`, `{}`},
 	} {
 		body := call(tc.tool, tc.args, tc.stamp)
 		if !strings.Contains(body, "target connection changed") || !strings.Contains(audit.String(), `"decision":"deny"`) || strings.Contains(audit.String(), "private-marker") {
@@ -430,7 +433,8 @@ func TestSuperMCP(t *testing.T) {
 	addTestTarget(t, reg, ops.ChannelID, proto.AgentInfo{TargetID: "prod-ro", Mode: proto.ModeReadOnly})
 	var audit bytes.Buffer
 	mux := http.NewServeMux()
-	NewGateway("test", reg, policy.NewAuditLoggerWithWriter(&audit)).RegisterRoutes(mux, hubauth.WithSuperBearer(store, hubauth.NewChannelBearerVerifier(store)))
+	gateway := NewGateway("test", reg, policy.NewAuditLoggerWithWriter(&audit))
+	gateway.RegisterRoutes(mux, hubauth.WithSuperBearer(store, hubauth.NewChannelBearerVerifier(store)))
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 	url := ts.URL + "/mcp"
@@ -446,8 +450,10 @@ func TestSuperMCP(t *testing.T) {
 		t.Helper()
 		args := `"target_id":"` + id + `"`
 		switch tool {
-		case "file":
-			args += `,"action":"upload","path":"/tmp/demo","upload":{"size":0,"wire_size":0,"encoding":"identity","sha256":"` + proto.FileSHA256(nil) + `","content_base64":""}`
+		case "diagnose":
+			args += `,"view":"system"`
+		case "prepare_upload":
+			args += `,"path":"/tmp/demo","size":0,"sha256":"` + proto.FileSHA256(nil) + `"`
 		case "shell_session":
 			args += `,"action":"open"`
 		case "exec_command":
@@ -458,25 +464,35 @@ func TestSuperMCP(t *testing.T) {
 			t.Fatalf("%s %s: %d %s", tool, id, status, result)
 		}
 	}
-	check(key.Token, "get_system_info", "dev/prod-node", true)
-	check(key.Token, "get_system_info", "prod-node", false)
-	check(ops.Bearer, "get_system_info", "dev/prod-node", false)
-	for _, tool := range []string{"exec_command", "file", "shell_session"} {
+	check(key.Token, "diagnose", "dev/prod-node", true)
+	check(key.Token, "diagnose", "prod-node", false)
+	check(ops.Bearer, "diagnose", "dev/prod-node", false)
+	for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
 		check(key.Token, tool, "ops/prod-node", false)
 	}
 	if _, err := store.ChangeSuper(channel.SuperChange{Action: "grant", Fingerprint: key.Fingerprint, Channel: ops.Name, MCPRevision: ops.MCPRevision}); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"exec_command", "file", "shell_session"} {
+	for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
 		check(key.Token, tool, "ops/prod-node", true)
+	}
+	var upload *transfer
+	for _, job := range gateway.transfers.jobs {
+		upload = job
+	}
+	if upload == nil || !upload.current() {
+		t.Fatal("expected upload bound to current grant")
 	}
 	check(key.Token, "exec_command", "ops/prod-ro", false)
 	check(key.Token, "exec_command", "dev/prod-node", false)
 	if _, err := store.ChangeSuper(channel.SuperChange{Action: "withdraw", Fingerprint: key.Fingerprint, GrantID: store.SuperStatus().GrantID}); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"exec_command", "file", "shell_session"} {
+	for _, tool := range []string{"exec_command", "prepare_upload", "shell_session"} {
 		check(key.Token, tool, "ops/prod-node", false)
+	}
+	if upload.current() {
+		t.Fatal("withdrawn grant left upload ticket active")
 	}
 	if _, err := store.ChangeSuper(channel.SuperChange{Action: "disable", Fingerprint: key.Fingerprint}); err != nil {
 		t.Fatal(err)
@@ -486,5 +502,49 @@ func TestSuperMCP(t *testing.T) {
 	}
 	if strings.Contains(audit.String(), key.Token) || !strings.Contains(audit.String(), "super:mcp") || !strings.Contains(audit.String(), dev.ChannelID) {
 		t.Fatal("invalid audit")
+	}
+}
+
+func TestToolCatalog(t *testing.T) {
+	store, c := issueMCPTestChannel(t, []string{policy.ScopeRead})
+	mux := http.NewServeMux()
+	NewGateway("test", registry.New(), nil).RegisterRoutes(mux, hubauth.NewChannelBearerVerifier(store))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	for _, endpoint := range []string{"/mcp", "/mcp/prod-a"} {
+		_, body := postMCP(t, ts.URL+endpoint, c.Bearer, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		var catalog struct {
+			Result struct {
+				Tools []struct {
+					Name        string
+					InputSchema struct{ Properties map[string]json.RawMessage }
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &catalog); err != nil {
+			t.Fatal(err)
+		}
+		schemas := map[string]map[string]json.RawMessage{}
+		for _, tool := range catalog.Result.Tools {
+			schemas[tool.Name] = tool.InputSchema.Properties
+		}
+		want := 7
+		args := `"path":"/log","overwrite":false`
+		if endpoint == "/mcp" {
+			want++
+			args += `,"target_id":"prod-a"`
+		}
+		if len(schemas) != want || schemas["diagnose"]["view"] == nil || schemas["shell_session"]["timeout_sec"] == nil || schemas["shell_session"]["max_bytes"] == nil {
+			t.Errorf("%s: unexpected tool schemas", endpoint)
+		}
+		for _, key := range []string{"size", "sha256", "overwrite"} {
+			if schemas["prepare_download"][key] != nil || schemas["prepare_upload"][key] == nil {
+				t.Errorf("%s: wrong schema for %s", endpoint, key)
+			}
+		}
+		_, body = postMCP(t, ts.URL+endpoint, c.Bearer, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"prepare_download","arguments":{`+args+`}}}`)
+		if !strings.Contains(body, "overwrite") {
+			t.Errorf("unexpected download validation: %.250s", body)
+		}
 	}
 }

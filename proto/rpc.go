@@ -3,6 +3,7 @@ package proto
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -82,11 +83,13 @@ type Request struct {
 	TraceID string          `json:"trace_id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
-	Data    []byte          `json:"-"`
+	Stream  io.ReadWriter   `json:"-"`
+	Watch   func()          `json:"-"`
 }
 
 // Response is the envelope returned over the same yamux stream.
 type Response struct {
+	Ready  *FileResult     `json:"ready,omitempty"`
 	ID     string          `json:"id"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *RPCError       `json:"error,omitempty"`
@@ -130,11 +133,12 @@ type RegisterRequest struct {
 
 // RegisterResponse acknowledges registration on the initial stream.
 type RegisterResponse struct {
-	Protocol   VersionRange `json:"protocol"`
-	Selected   int          `json:"selected"`
-	Accepted   bool         `json:"accepted"`
-	HubVersion string       `json:"hub_version,omitempty"`
-	Message    string       `json:"message,omitempty"`
+	FileSession string       `json:"file_session,omitempty"`
+	Protocol    VersionRange `json:"protocol"`
+	Selected    int          `json:"selected"`
+	Accepted    bool         `json:"accepted"`
+	HubVersion  string       `json:"hub_version,omitempty"`
+	Message     string       `json:"message,omitempty"`
 }
 
 // PingResult is returned by agent.ping.
@@ -253,9 +257,10 @@ type GrepMatch struct {
 
 // FSGrepResult returns bounded regex matches.
 type FSGrepResult struct {
-	Path      string      `json:"path"`
-	Matches   []GrepMatch `json:"matches"`
-	Truncated bool        `json:"truncated"`
+	ScanLimited bool        `json:"scan_limited,omitempty"`
+	Path        string      `json:"path"`
+	Matches     []GrepMatch `json:"matches"`
+	Truncated   bool        `json:"truncated"`
 }
 
 // CmdExecRequest executes a single non-interactive command.
